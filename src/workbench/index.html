@@ -53,6 +53,8 @@
         <form id="start-account">
           <div class="split">
             <label>账户名称<input name="name" maxlength="60" value="日用现金" required></label>
+            <label>账户种类<select name="accountKind"><option value="cash">日用现金</option><option value="investment">投资账户</option><option value="credit">信用卡欠款</option></select></label>
+            <label>余额所属日期<input name="asOf" type="date" data-today required></label>
             <label>实际可用余额（元）<input name="opening" type="number" min="0" step="0.01" required></label>
             <label>下笔收入（元，可留空）<input name="income" type="number" min="0" step="0.01"></label>
             <label>预计收入日期<input name="incomeDate" type="date"></label>
@@ -65,7 +67,13 @@
       </section>
       <section id="intake" data-panel hidden>
         <h2>收件箱</h2>
-        <form id="conversation"><label>用一句话记账或查询<textarea name="text" maxlength="2000" required placeholder="昨晚超市付了 86.50 元"></textarea></label><button>交给管家</button></form>
+        <form id="conversation">
+          <label>用一句话记账或查询<textarea name="text" maxlength="2000" required placeholder="昨晚超市付了 86.50 元"></textarea></label>
+          <details><summary>补充单独的购前试算条件</summary><label>计划日<input name="purchaseDate" type="date"></label><label>计划金额（元）<input name="purchaseAmount" type="number" min="0.01" step="0.01"></label></details>
+          <button>交给管家</button>
+        </form>
+        <div id="assistant-outcome"></div>
+        <form id="task-read"><label>已办事项的任务编号<input name="id" maxlength="120" required></label><button>查看原任务</button></form>
         <details><summary>识别截图或录音</summary>
           <form id="media"><label>经你遮挡的图片或不超过 20 秒的 PCM WAV<input name="file" type="file" accept="image/png,image/jpeg,image/webp,audio/wav" required></label><label class="check"><input name="consent" type="checkbox" required> 同意把这一份材料提交给识别服务</label><button>识别并查看文字</button></form>
         </details>
@@ -75,7 +83,8 @@
           <label>事项<input name="description" maxlength="160" required></label>
           <label>日期<input name="date" type="date" data-today required></label>
           <label>实际金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
-          <label>类型<select name="kind"><option value="expense">支出</option><option value="income">收入</option><option value="interest">到账利息</option><option value="dividend">现金分红</option><option value="refund">退款或报销</option></select></label>
+          <label>类型<select name="kind"><option value="expense">支出</option><option value="income">收入</option><option value="interest">到账利息</option><option value="dividend">现金分红</option><option value="refund">退款或报销</option><option value="transfer">内部转账</option><option value="repayment">还信用卡</option><option value="reinvest">核实实际再投入</option><option value="reversal">冲正原流水</option><option value="fee">已扣费用</option></select></label>
+          <label>转入账户（转账、还款、再投入时填写）<select name="targetAccountId" data-accounts></select></label>
           <label>原始凭证号（可选）<input name="sourceKey" maxlength="160"></label>
           <label>关联计划号（可选）<input name="planId" maxlength="110"></label>
           <label>关联原流水回执（更正或报销用）<input name="originalReceiptId" maxlength="110"></label>
@@ -83,8 +92,8 @@
         </form>
         <details><summary>导入账单</summary>
           <form id="statement"><label>账户<select name="accountId" data-accounts required></select></label>
-          <label>格式<select name="format"><option value="chicken-egg-csv-v1">CSV（date,amount,kind,description,source_id）</option><option value="chicken-egg-tsv-cn-v1">制表符账单（日期、金额、类型、说明、凭证号）</option></select></label>
-          <label>文件<input name="file" type="file" accept=".csv,.tsv,text/plain" required></label><button>预览各行</button></form>
+          <label>格式<select name="format"><option value="auto">识别已支持的格式</option><option value="chicken-egg-booked-json-v1">已结算账单（带版本 JSON）</option><option value="chicken-egg-csv-v1">CSV（date,amount,kind,description,source_id）</option><option value="chicken-egg-tsv-cn-v1">制表符账单（日期、金额、类型、说明、凭证号）</option></select></label>
+          <label>文件<input name="file" type="file" accept=".csv,.tsv,.json,text/plain,application/json" required></label><button>预览各行</button></form>
           <div id="statement-results"></div>
         </details>
         <div id="draft-list" aria-live="polite"></div>
@@ -93,6 +102,18 @@
         <h2>已核实的流水</h2>
         <form id="ledger-filter"><div class="split"><label>从<input type="date" name="from"></label><label>到<input type="date" name="to"></label></div><button>筛选</button></form>
         <div id="ledger-list"></div>
+        <details><summary>校准账户余额</summary>
+          <form id="calibration">
+            <label>本人账户<select name="accountId" data-owned-accounts required></select></label>
+            <label>余额日期<input name="asOf" type="date" data-today required></label>
+            <label>核对时刻（上海时间，可选）<input name="at" type="time" step="1"></label>
+            <label>核实金额（元，信用卡填欠款）<input name="amount" type="number" step="0.01"></label>
+            <label class="check"><input name="unknown" type="checkbox"> 余额仍待核对</label>
+            <label>此余额已包含的同日回执（选填，逗号分隔）<input name="included" maxlength="1200"></label>
+            <button>确认这次余额校准</button>
+          </form>
+          <div id="calibrations" aria-live="polite"></div>
+        </details>
       </section>
       <section id="calendar" data-panel hidden>
         <h2>现金日历</h2>
@@ -142,12 +163,28 @@
         </form>
         <div id="plan-list"></div>
         <h3>进展</h3><div id="progress"></div>
+        <form id="title-select"><label>已解锁称号<select name="title"></select></label><button>选用这个称号</button></form>
+        <details><summary>自愿参加复盘小队</summary>
+          <p>小队每周展示自选昵称、称号和有效复盘天数。</p>
+          <form id="team-create"><label>小队名称<input name="name" maxlength="60" required></label><button>新建小队</button></form>
+          <form id="team-join">
+            <label>已有小队编号<input name="id" maxlength="120"></label><label>加入邀请口令<input name="code" maxlength="120"></label>
+            <label>自选昵称<input name="nickname" maxlength="30" required></label><label>展示称号<select name="title"></select></label>
+            <button>确认加入并公开昵称</button>
+          </form>
+          <form id="team-view"><label>我的小队编号<input name="id" maxlength="120" required></label><button>查看本周复盘</button></form>
+          <div id="team-result" aria-live="polite"></div>
+        </details>
       </section>
       <section id="goals" data-panel hidden>
         <h2>愿望鸡舍</h2>
         <form id="goal"><label>愿望<input name="name" maxlength="120" required></label>
           <label>目标金额（元，可留空）<input name="amount" type="number" step="0.01" min="0.01"></label><button>建立愿望</button></form>
         <div id="goal-list"></div>
+        <details><summary>邀请家人一起攒同一个愿望</summary>
+          <form id="goal-share"><label>愿望<select name="goalId" data-goals required></select></label><label>收件成员<select name="userId" data-members required></select></label><label>分享名称<input name="label" required maxlength="80"></label><label>共享的分配编号（选填，逗号间隔）<input name="allocationIds"></label><label>共享的孵化编号（选填，逗号间隔）<input name="hatchIds"></label><button>邀请家人查看选中的份额</button></form>
+          <div id="goal-shares"></div>
+        </details>
         <form id="allocation">
           <h3>核对留存或取用</h3>
           <label>愿望<select name="goalId" data-goals required></select></label>
@@ -174,8 +211,26 @@
       <section id="reports" data-panel hidden>
         <h2>提醒和报告</h2><div id="inbox-list"></div>
         <form id="report">
-          <label>账户<select name="accountId" data-accounts required></select></label><label>从<input name="from" type="date" data-today required></label><label>到<input name="to" type="date" data-today required></label><button>看实际收支</button></form>
+          <label>纳入报告的账户<select name="accountIds" data-accounts multiple size="3" required></select></label><label>从<input name="from" type="date" data-today required></label><label>到<input name="to" type="date" data-today required></label><button>看实际收支</button></form>
         <div id="report-result"></div>
+        <details><summary>已支付的课包与跨学期对照</summary>
+          <form id="education-package"><label>课包名<input name="label" maxlength="80" required></label><label>付款回执编号<input name="receiptId" maxlength="120" required></label><label>总课次<input name="totalLessons" type="number" min="1" max="200" required></label><button>关联已核实收费</button></form>
+          <form id="education-attendance"><label>课包编号<input name="packageId" maxlength="120" required></label><label>课次编号<input name="lessonId" pattern="[A-Za-z0-9_:-]{8,110}" maxlength="110" required></label><label>课包当前版本<input name="version" type="number" min="1" value="1" required></label><label>上课日期<input type="date" name="date" data-today required></label><label>状态<select name="status"><option value="attended">已上课</option><option value="absent">没上这次</option><option value="cancelled">已取消</option></select></label><button>更新课次记录</button></form>
+          <form id="semester"><label>学期从<input type="date" name="from" required></label><label>学期到<input type="date" name="to" required></label><button>查看该学期的实际支付和课次</button></form>
+          <div id="semester-result"></div>
+        </details>
+        <details><summary>对照投资账户的期初、期末和收益</summary>
+          <form id="valuation"><label>投资账户<select name="accountId" data-investments required></select></label><label>估值发生日<input name="date" type="date" data-today required></label><label>金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>机构凭证号<input name="sourceKey" maxlength="160" required></label><label class="check"><input name="complete" type="checkbox"> 已与当日机构估值核对</label><button>记下估值</button></form>
+          <form id="investment-return"><label>投资账户<select name="accountId" data-investments required></select></label><label>起始日<input name="from" type="date" required></label><label>结束日<input name="to" type="date" required></label><button>查看该区间收益</button></form>
+          <div id="investment-output"></div>
+          <form id="portfolio-performance">
+            <label>投资账户（可选多个）<select name="accountIds" data-investments multiple size="3" required></select></label>
+            <label>汇总币种<select name="currency"><option>CNY</option><option>USD</option><option>HKD</option><option>EUR</option></select></label>
+            <label>从<input name="from" type="date" required></label><label>到<input name="to" type="date" required></label>
+            <button>对照同范围投资收益</button>
+          </form>
+          <div id="portfolio-output"></div>
+        </details>
         <form id="mandate">
           <h3>交给管家定期提醒</h3>
           <label>可读账户<select name="accountId" data-accounts required></select></label>
@@ -186,34 +241,55 @@
           <button>签发此项定期委托</button>
         </form>
         <div id="mandate-list"></div>
+        <details><summary>提醒偏好</summary>
+          <form id="reminder-prefs">
+            <input name="version" type="hidden">
+            <label class="check"><input name="inApp" type="checkbox"> 在站内生成提醒</label>
+            <label>重复提醒频率<select name="frequency"><option value="as_due">按事项和委托</option><option value="daily">每类每日一次</option><option value="weekly">每类每周一次</option></select></label>
+            <label>安静开始（上海时间）<input type="time" name="quietStart"></label><label>安静结束<input type="time" name="quietEnd"></label>
+            <button>保存提醒偏好</button>
+          </form>
+        </details>
       </section>
       <section id="settings" data-panel hidden>
         <h2>共享和设置</h2>
         <form id="invite"><label>受邀人邮箱<input name="email" type="email" required></label><button>生成家庭邀请</button></form>
-        <form id="grant"><label>家庭成员编号<input name="userId" required maxlength="110"></label><label>指定账户<select name="accountId" data-accounts required></select></label><label>权限<select name="permission"><option value="read">只读</option><option value="confirm">读、草稿及核对</option><option value="revoke">撤回</option></select></label>
+        <form id="grant"><label>家庭成员<select name="userId" data-members required></select></label><label>指定账户<select name="accountId" data-accounts required></select></label><label>权限<select name="permission"><option value="read">只读</option><option value="confirm">读、草稿及核对</option><option value="revoke">撤回</option></select></label>
           <fieldset><legend>额外用途</legend>
             <label class="check"><input type="checkbox" name="simulation"> 从这项余额复制演练起点</label>
             <label class="check"><input type="checkbox" name="report"> 在个人报告中汇总</label>
             <label class="check"><input type="checkbox" name="notification"> 按本人委托给提醒</label>
             <label class="check"><input type="checkbox" name="export"> 允许导出相关记录</label>
           </fieldset><button>更新这一项授权</button></form>
-        <div id="grant-list"></div>
+        <div id="grant-list"></div><div id="members-list"></div>
         <form id="prefs">
           <label class="check"><input name="roleVoices" type="checkbox"> 听两位角色的语气</label><label class="check"><input name="mediaConsent" type="checkbox"> 允许识别经我核对并主动授权的单份材料</label>
           <button>保存管家设置</button>
         </form>
-        <form id="memory"><label>偏好名称<input name="name" maxlength="64" required></label><label>要记住的内容<input name="value" maxlength="240" required></label><button>保存偏好</button></form><div id="memory-list"></div>
+        <form id="memory"><input name="id" type="hidden"><input name="version" type="hidden"><label>偏好名称<input name="name" maxlength="64" required></label><label>要记住的内容<input name="value" maxlength="240" required></label><button>保存偏好</button></form><div id="memory-list"></div>
         <details><summary>连接 Sure</summary>
           <p id="sure-status"></p>
           <form id="sure"><label>本人 Sure API 密钥<input name="apiKey" type="password" autocomplete="off" required></label><button>核验连接</button></form>
           <div id="sure-accounts"></div>
         </details>
-        <form id="data-controls"><label>资料操作<select name="operation"><option value="export">下载本人当下可见账务</option><option value="simulation">清除云端模拟存档</option><option value="memories">清除偏好</option><option value="conversations">清除会话</option><option value="statements">清除导入预览</option></select></label><button>查看或按选定范围处理</button></form>
+        <form id="data-controls"><label>资料操作<select name="operation"><option value="export">下载本人及获准资料</option><option value="simulation">清除云端模拟存档</option><option value="memories">清除偏好</option><option value="conversations">清除会话</option><option value="statements">清除导入预览</option></select></label><button>查看或按选定范围处理</button></form><div id="privacy-receipt"></div>
+        <details id="pilot-settings" hidden><summary>家庭使用试点</summary>
+          <p>试点汇总记录经你同意的流程和核对结果。可随时撤回。</p>
+          <form id="pilot-consent"><label class="check"><input name="enabled" type="checkbox"> 同意参加匿名统计</label><button>保存试点同意</button></form>
+          <form id="pilot-enroll"><label>招募路径<select name="route"><option value="young">工薪家庭</option><option value="family">带娃家庭</option><option value="mixed">参加两条路径</option></select></label><button>登记已获邀家庭</button></form>
+        </details>
       </section>
       <section id="membership" data-panel hidden>
         <h2>会员与生活指南</h2><div id="offers"></div>
         <form id="redeem"><label>机构福利兑换码<input name="code" maxlength="120" required></label><button>核对并兑换</button></form>
+        <form id="order-lookup"><label>已有订单编号<input name="id" maxlength="120" required></label><button>查订单、续期或退款状态</button></form>
+        <form id="order-refund"><label>订单编号<input name="id" required maxlength="120"></label><label>退款金额（元）<input name="amount" type="number" step="0.01" min="0.01" required></label><label>退款类型<select name="kind"><option value="full">退整单</option><option value="price_adjustment">退差价</option><option value="unused_period">退未履约期间</option></select></label><label>经确认的服务截止日<input name="endsOn" type="date"></label><label>原因<input name="reason" maxlength="240" required></label><button>确认提交退款申请</button></form>
         <h3>生活指南</h3><div id="guide"></div>
+        <details><summary>授权的市场事实</summary>
+          <form id="market"><label>已获准来源编号<input name="source" required maxlength="100"></label><label>关注的标的<input name="symbol" required maxlength="50"></label><label>类型<select name="kind"><option value="announcement">公告</option><option value="price">价格变化</option></select></label><label>跌幅阈值（%，仅价格）<input name="drop" type="number" min="0.01" max="100" step="0.01"></label><button>订阅这一项</button></form>
+          <div id="market-items"></div>
+        </details>
+        <h3>独立机构专区</h3><div id="partners"></div>
         <div id="commercial"></div>
       </section>
     </div>

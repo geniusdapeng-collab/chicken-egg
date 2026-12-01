@@ -5,15 +5,20 @@ import { FinanceService } from "./finance-core/index.mjs";
 import { commerceRoutes } from "./service/commerce.mjs";
 import { createAssistant } from "./service/assistant.mjs";
 import { productHttp } from "./service/http.mjs";
+import { createHarness } from "./service/harness.mjs";
 import { createIdentity } from "./service/identity.mjs";
 import { createDecisions } from "./service/decisions.mjs";
 import { createMandates } from "./service/mandates.mjs";
+import { createPilotMetrics } from "./service/pilot-metrics.mjs";
+import { createPrivacyLifecycle } from "./service/privacy.mjs";
+import { createReminderPreferences } from "./service/reminder-preferences.mjs";
 import { buildRoutes } from "./service/routes.mjs";
 import { Store } from "./service/store.mjs";
 import { createSure } from "./service/sure.mjs";
+import { runMandatePolling } from "./worker.mjs";
 
 export function createProduct({ database = {}, publicOrigin, allowRegistration = false, logger = console,
-  clock = () => new Date(), sureConfig = {}, assistantConfig = {}, commerceFactory = commerceRoutes } = {}) {
+  clock = () => new Date(), sureConfig = {}, assistantConfig = {}, pilotConfig, commerceFactory = commerceRoutes } = {}) {
   if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOrigin.startsWith("https://"))) {
     throw new Error("PUBLIC_ORIGIN 必须是 HTTPS origin");
   }
@@ -21,7 +26,11 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
   const finance = new FinanceService({ filename: database.finance ?? ":memory:", clock });
   const identity = createIdentity(store, { secure: !!publicOrigin, allowRegistration, clock: () => clock().valueOf() });
   const assistant = createAssistant(store, { ...assistantConfig, clock });
-  const mandates = createMandates(store, finance, { clock });
+  const preferences = createReminderPreferences({ store, finance, clock });
+  const mandates = createMandates(store, finance, { clock, preferences });
+  const harness = createHarness({ store, finance, assistant, mandates, clock });
+  const pilot = pilotConfig && createPilotMetrics({ ...pilotConfig, store, finance, clock });
+  const privacy = createPrivacyLifecycle({ store, finance, clock });
   const decisions = createDecisions(store, finance, assistant, { clock });
   const sure = createSure(store, { ...sureConfig, clock: () => clock().valueOf() });
   const householdOf = (actor) => {
@@ -29,7 +38,7 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
     return { id: household.id, canManage: member.role === "owner" && !member.removedAt };
   };
   const commerce = commerceFactory({ store, clock, householdOf });
-  const apiRoutes = buildRoutes({ identity, store, finance, assistant, mandates, decisions, sure, clock, commerce });
+  const apiRoutes = buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, sure, clock, commerce, logger });
   const server = productHttp({ identity, apiRoutes, origin: publicOrigin, logger });
   server.once("close", () => {
     store.close();
@@ -46,6 +55,9 @@ async function launch(env) {
       (!publicOrigin && !["127.0.0.1", "::1", "localhost"].includes(host))) {
     throw new Error("开发方式只接收本机连接。公开主机请先配置 HTTPS PUBLIC_ORIGIN");
   }
+  if (env.CHICKEN_EGG_PILOT_ENABLED === "1" && publicOrigin && !env.CHICKEN_EGG_PILOT_KEY) {
+    throw new Error("公开试点需要设置独立的 CHICKEN_EGG_PILOT_KEY");
+  }
   const dir = resolve(env.DATA_DIR || ".local");
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const { server, worker } = createProduct({
@@ -54,18 +66,20 @@ async function launch(env) {
     sureConfig: { origin: env.SURE_BASE_URL, encryptionKey: env.SURE_CREDENTIAL_KEY_BASE64,
       writeEnabled: env.SURE_WRITE_ENABLED === "1" },
     assistantConfig: { apiKey: env.DEEPSEEK_MEDIA_APPROVED === "1" ? env.DEEPSEEK_API_KEY : undefined },
+    pilotConfig: env.CHICKEN_EGG_PILOT_ENABLED === "1" ? {
+      analystActors: (env.CHICKEN_EGG_PILOT_ANALYSTS ?? "").split(",").map((item) => item.trim()).filter(Boolean),
+      pseudonymKey: env.CHICKEN_EGG_PILOT_KEY,
+    } : undefined,
     commerceFactory: (ports) => commerceRoutes({
       ...ports, fixtureMode: !publicOrigin && env.COMMERCE_FIXTURE_ENABLED === "1",
       fixtureSecret: env.COMMERCE_FIXTURE_SECRET, seatSecret: env.COMMERCE_SEAT_SECRET,
       exposureSecret: env.COMMERCE_EXPOSURE_SECRET,
     }),
   });
-  const timer = setInterval(() => {
-    const result = worker.tick();
-    if (result.failures.length) console.error({ event: "reminder_worker", failures: result.failures });
-  }, 30_000);
-  timer.unref();
-  server.once("close", () => clearInterval(timer));
+  if (env.CHICKEN_EGG_INLINE_WORKER !== "0") {
+    const stop = runMandatePolling(worker);
+    server.once("close", stop);
+  }
   server.listen(port, host, () => console.log(`小鸡下蛋工作台 http://${host}:${port}`));
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close());
 }

@@ -40,7 +40,8 @@ function allowedAccounts(finance, actor, values, purpose = "notification") {
 }
 
 function safeReport(finance, actor, current, first, last) {
-  const valid = allowedAccounts(finance, actor, current, "report");
+  const scoped = new Set(finance.listTransactions(actor, { purpose: "report", limit: 1 }).coverage.accountIds);
+  const valid = current.filter((id) => scoped.has(id));
   const allowed = new Set(valid);
   let incoming = 0;
   let outgoing = 0;
@@ -68,7 +69,7 @@ function safeReport(finance, actor, current, first, last) {
   return { first, last, visibleAccounts: valid, incoming, outgoing, completed, records, coverage: "当前可见账户的已核实记录" };
 }
 
-export function createMandates(store, finance, { clock = () => new Date() } = {}) {
+export function createMandates(store, finance, { clock = () => new Date(), preferences } = {}) {
   function validate(actor, fields) {
     const { accountIds, purposes, expiresOn } = fields;
     check(Array.isArray(accountIds) && accountIds.length > 0 && accountIds.length <= 32 &&
@@ -114,13 +115,29 @@ export function createMandates(store, finance, { clock = () => new Date() } = {}
     return !quiet;
   }
 
-  function emit(actor, id, item) {
+  function emit(actor, id, item, point) {
     if (store.get("reminder-items", actor, id)) return false;
+    const occurrence = item.targetId ? [item.kind, item.targetId, item.dueOn].join(":") : null;
+    if (occurrence) {
+      const original = store.get("reminder-occurrences", actor, occurrence);
+      // Historic rows predate the occurrence index but include the same due date in their ID.
+      const prior = original ? store.get("reminder-items", actor, original.id) : store.list("reminder-items", actor).find((row) =>
+        row.targetId === item.targetId && row.kind === item.kind && (row.dueOn ?? row.id.split(":").at(-1)) === item.dueOn);
+      if (prior) {
+        if (preferences && !preferences.allowsInApp(actor, item.kind, point, { existing: true })) return false;
+        const ids = prior.mandateIds ?? [prior.mandateId];
+        if (!ids.includes(item.mandateId)) store.put("reminder-items", actor, prior.id, { ...prior, mandateIds: [...ids, item.mandateId] });
+        if (!original) store.put("reminder-occurrences", actor, occurrence, { id: prior.id });
+        return false;
+      }
+    }
+    if (preferences && !preferences.allowsInApp(actor, item.kind, point)) return false;
+    if (occurrence) store.put("reminder-occurrences", actor, occurrence, { id });
     store.put("reminder-items", actor, id, { id, ...item, state: "unread" });
     return true;
   }
 
-  function registerTick(actor, mandate, when) {
+  function registerTick(actor, mandate, when, point) {
     const valid = allowedAccounts(finance, actor, mandate.accountIds);
     if (!valid.length) return 0;
     const accountSet = new Set(valid);
@@ -133,23 +150,23 @@ export function createMandates(store, finance, { clock = () => new Date() } = {}
           if (!accountSet.has(plan.accountId) || !planEligible(type, plan, when.day)) continue;
           const id = `${mandate.id}:${type}:${plan.id}:${plan.date}`;
           count += Number(emit(actor, id, { kind: type, mandateId: mandate.id, accountIds: [plan.accountId], targetId: plan.id,
-            day: when.day, label: type === "due" ? "有一项到期事项" : "有一项决定可回访" }));
+            day: when.day, dueOn: plan.date, label: type === "due" ? "有一项到期事项" : "有一项决定可回访" }, point));
         }
       } else if (type === "low-balance") {
         const projected = finance.forecast(actor, { accountIds: valid, startDate: when.day, days: 14,
-          floorMinor: mandate.floorMinor, purpose: "notification" });
+          floorMinor: mandate.floorMinor, purpose: "notification", knownObligationsOnly: true });
         const base = projected.baseline;
-        if (Number.isSafeInteger(base?.minimumMinor) && base.minimumMinor < mandate.floorMinor) {
+        if (projected.coverage.complete && Number.isSafeInteger(base?.minimumMinor) && base.minimumMinor < mandate.floorMinor) {
           const id = `${mandate.id}:low-balance:${base.minimumOn}`;
           count += Number(emit(actor, id, { kind: type, mandateId: mandate.id, accountIds: valid,
-            day: when.day, label: "日历中有一处预计低于你设置的警戒线" }));
+            day: when.day, label: "按已知必付款日历低于你设置的警戒线" }, point));
         }
       } else {
         const due = period(type, when);
         if (!due) continue;
         const id = `${mandate.id}:${type}:${due.key}`;
         count += Number(emit(actor, id, { kind: type, mandateId: mandate.id, accountIds: valid,
-          day: when.day, first: due.first, last: due.last, label: "你的财务报告可查看" }));
+          day: when.day, first: due.first, last: due.last, label: "你的财务报告可查看" }, point));
       }
     }
     return count;
@@ -162,14 +179,18 @@ export function createMandates(store, finance, { clock = () => new Date() } = {}
   }
 
   function permitted(actor, item) {
-    const mandate = store.get("mandates", actor, item.mandateId);
-    if (!mandate || mandate.status !== "active" || !mandate.purposes.includes(item.kind) ||
-        !item.accountIds.every((id) => mandate.accountIds.includes(id))) return false;
-    const day = localDay(clock(), mandate.timeZone);
-    if (day > mandate.expiresOn || allowedAccounts(finance, actor, item.accountIds).length !== item.accountIds.length) return false;
+    const day = localDay(clock());
+    const survives = (item.mandateIds ?? [item.mandateId]).some((id) => {
+      const mandate = store.get("mandates", actor, id);
+      return mandate?.status === "active" && day <= mandate.expiresOn && mandate.purposes.includes(item.kind) &&
+        item.accountIds.every((accountId) => mandate.accountIds.includes(accountId));
+    });
+    if (!survives || allowedAccounts(finance, actor, item.accountIds).length !== item.accountIds.length) return false;
     if (item.targetId) {
       const plans = finance.listPlans(actor, { to: day, purpose: "notification" }).plans ?? [];
-      if (!planEligible(item.kind, plans.find(({ id }) => id === item.targetId), day)) return false;
+      const plan = plans.find(({ id }) => id === item.targetId);
+      const due = item.dueOn ?? item.id.split(":").at(-1);
+      if (!plan || plan.date !== due || !item.accountIds.includes(plan.accountId) || !planEligible(item.kind, plan, day)) return false;
     }
     return true;
   }
@@ -202,7 +223,7 @@ export function createMandates(store, finance, { clock = () => new Date() } = {}
             emitted += store.transaction(() => {
               const mandate = visibleMandate(actor, row.id);
               const now = safeBoundary(mandate.timeZone, point);
-              return canSend(now, mandate) ? registerTick(actor, mandate, now) : 0;
+              return canSend(now, mandate) ? registerTick(actor, mandate, now, point) : 0;
             });
           } catch (error) {
             failures.push({ mandateId: row.id, code: error.code ?? "worker_failed" });
@@ -221,15 +242,18 @@ export function createMandates(store, finance, { clock = () => new Date() } = {}
       return item.first ? { ...item, report: safeReport(finance, actor, item.accountIds, item.first, item.last) } : item;
     },
     acknowledge(actor, id, action) {
-      check(["read", "resolved", "dismissed"].includes(action), 422, "invalid_notification_state", "请选择有效处理状态");
+      const states = ["unread", "read", "resolved", "dismissed"];
+      check(states.indexOf(action) >= 1, 422, "invalid_notification_state", "请选择有效处理状态");
       return store.transaction(() => {
-        const item = this.details(actor, id);
-        const { report, ...rest } = item;
-        return store.put("reminder-items", actor, id, { ...rest, state: action });
+        const { report, ...item } = this.details(actor, id);
+        if (states.indexOf(action) <= states.indexOf(item.state)) return item;
+        return store.put("reminder-items", actor, id, { ...item, state: action });
       });
     },
     report: (actor, { accountIds, from, to }) => {
-      check(Array.isArray(accountIds), 422, "missing_account_scope", "请选择报告账户");
+      check(Array.isArray(accountIds) && accountIds.length > 0 && accountIds.length <= 32 &&
+        accountIds.every((id) => typeof id === "string") && new Set(accountIds).size === accountIds.length,
+      422, "missing_account_scope", "请选择最多 32 个不同的报告账户");
       const first = businessDate(from), last = businessDate(to);
       if (first > last) throw new ServiceError(422, "invalid_period", "结束日期不能早于开始日期");
       return safeReport(finance, actor, accountIds, first, last);

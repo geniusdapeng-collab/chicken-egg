@@ -89,18 +89,38 @@ export function createAssistant(store, {
         });
       });
     },
-    interpret: (query) => interpretText(query, clock()),
+    interpret: (query, now = clock()) => interpretText(query, now),
     memory(actor) { return store.list("memory", actor); },
+    readMemory(actor, id) {
+      const row = store.get("memory", actor, id);
+      check(row, 404, "memory_not_found", "未找到该偏好");
+      return { ...row, version: row.version ?? 1 };
+    },
     remember(actor, { name, value }, key) {
       const fields = { name: requiredText(name, "偏好名称", 64), value: requiredText(value, "偏好内容", 240) };
-      return store.once(actor, "memory:" + key, fields, () => {
-        const row = { id: randomUUID(), ...fields, createdAt: clock().toISOString() };
-        return store.put("memory", actor, row.id, row);
+      const saved = store.once(actor, "memory:" + key, fields, () => {
+        const row = { id: randomUUID(), ...fields, version: 1, createdAt: clock().toISOString() };
+        store.put("memory", actor, row.id, row);
+        return row.id;
       });
+      return this.readMemory(actor, typeof saved === "string" ? saved : saved.id);
+    },
+    updateMemory(actor, id, { name, value, version }, key) {
+      const fields = { name: requiredText(name, "偏好名称", 64), value: requiredText(value, "偏好内容", 240), version };
+      store.once(actor, "edit-memory:" + key, { id, ...fields }, () => {
+        const row = this.readMemory(actor, id);
+        check(row.version === version, 409, "stale_version", "偏好已改过，请刷新后重新核对");
+        store.put("memory", actor, id, { ...row, ...fields, version: version + 1, updatedAt: clock().toISOString() });
+        return id;
+      });
+      return this.readMemory(actor, id);
     },
     forget(actor, id) {
-      if (!store.remove("memory", actor, id)) throw new ServiceError(404, "memory_not_found", "未找到该偏好");
-      return { removed: true };
+      return store.transaction(() => {
+        if (!store.remove("memory", actor, id)) throw new ServiceError(404, "memory_not_found", "未找到该偏好");
+        store.scrubLegacyMemoryResponses(actor);
+        return { removed: true };
+      });
     },
 
     async recognize(actor, fields, key) {

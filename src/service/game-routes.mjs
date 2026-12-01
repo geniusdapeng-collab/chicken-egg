@@ -151,6 +151,7 @@ export function registerGameRoutes({ route, resource, store, check, finance, clo
       return snapshot.id;
     });
     const version = store.get(snapshotNamespace, actor, id);
+    check(version, 410, "snapshot_erased", "原授权快照已清除，请重新选择账户");
     return { id: version.id, world: "simulation", asOf: version.asOf, allowed_fields: [allowedSnapshotField] };
   }, { status: 201 });
 

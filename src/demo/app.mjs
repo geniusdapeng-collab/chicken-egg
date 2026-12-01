@@ -6,8 +6,13 @@ import {
 
 const main = document.querySelector("#game");
 const saveStatus = document.querySelector("#save-status");
+const pilotPanel = document.querySelector("#pilot-observation");
+const pilotToggle = document.querySelector("#pilot-toggle");
+const pilotLink = document.querySelector("#pilot-link");
+const pilotStatus = document.querySelector("#pilot-status");
 const bridgeKey = "chicken-egg.bridge.v1";
 const cloudResumeKey = "chicken-egg.simulation-reference.v1";
+const pilotDeviceKey = "chicken-egg.pilot-device.v1";
 let cloud = null;
 let cloudId = null;
 let compareCloud = null;
@@ -17,6 +22,10 @@ let storageAvailable = true;
 let storageWarning = "";
 let save = newSave();
 let screen = "home";
+let pilotAvailable = false;
+let pilotAccountConsent = false;
+let pilotBusy = false;
+let pilotEvents = Promise.resolve();
 
 function readLocal() {
   const raw = localStorage.getItem(SAVE_KEY);
@@ -122,9 +131,12 @@ function commit(next) {
 
 function perform(make, target = screen) {
   try {
-    commit(make());
+    const previous = save;
+    const next = make();
+    commit(next);
     screen = target;
     render();
+    if (next === save && previous !== next) observeLocalTransition(previous, next);
   } catch (error) {
     notification(error.message, true);
   }
@@ -224,6 +236,86 @@ async function jsonApi(path, init) {
   if (resp.status === 409) throw new Error("账户里的存档刚有更新。请再同步一次，两个选择会保留。");
   if (!resp.ok) throw new Error("账户存档现在读不到，本机演练可以继续。");
   return resp.json();
+}
+
+function pilotDevice() {
+  try {
+    const record = JSON.parse(localStorage.getItem(pilotDeviceKey));
+    if (record && typeof record.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(record.token) &&
+        typeof record.enabled === "boolean" && typeof record.linked === "boolean") return record;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function pilotRequest(path, { body, method = "POST", authenticated = false } = {}) {
+  return fetch("/v1/pilot/" + path, { method, cache: "no-store", credentials: authenticated ? "same-origin" : "omit",
+    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+}
+
+function showPilotControls() {
+  const device = pilotDevice();
+  pilotPanel.hidden = !pilotAvailable && !(device && !navigator.onLine);
+  pilotToggle.disabled = pilotBusy || (!device?.enabled && !navigator.onLine);
+  pilotToggle.textContent = device?.enabled ? "关闭并清除本机观察记录" : device ? "重试清除观察记录" : "开启匿名观察";
+  pilotLink.hidden = !device?.enabled || device.linked || !pilotAccountConsent || !navigator.onLine;
+  if (device && !device.enabled) pilotStatus.textContent = navigator.onLine
+    ? "本机已停止观察。可以重试清除先前的记录。" : "本机已停止观察。联网后会清除先前的记录。";
+}
+
+async function clearPilotDevice(device) {
+  if (!navigator.onLine) return false;
+  const result = await pilotRequest("anonymous/consent", { method: "DELETE", body: { token: device.token } });
+  if (!result.ok && result.status !== 401) return false;
+  if (pilotDevice()?.token === device.token) localStorage.removeItem(pilotDeviceKey);
+  pilotStatus.textContent = "匿名观察记录已清除。";
+  return true;
+}
+
+async function refreshPilot() {
+  if (navigator.onLine) {
+    try {
+      const result = await pilotRequest("consent", { method: "GET", authenticated: true });
+      pilotAvailable = result.ok || result.status === 401;
+      pilotAccountConsent = result.ok && (await result.json()).metricsConsent === true;
+      const device = pilotDevice();
+      if (pilotAvailable && device && !device.enabled) await clearPilotDevice(device);
+    } catch {
+      pilotStatus.textContent = "暂时无法连接观察服务。本机仍可试玩。";
+    }
+  }
+  showPilotControls();
+}
+
+function observeLocalTransition(previous, next) {
+  if (!pilotAvailable || !navigator.onLine) return;
+  const device = pilotDevice();
+  if (!device?.enabled) return;
+  const context = selectedRun(next);
+  if (!context) return;
+  const { group, active, run } = context;
+  const oldGroup = previous.runs.find(({ id }) => id === group.id);
+  if (oldGroup === group) return;
+  const oldBranch = oldGroup?.branches.find(({ id }) => id === active.id);
+  if (oldBranch === active) return;
+  const names = [];
+  if (!oldGroup) names.push("sim_started");
+  const ended = (value) => ["settled", "shortfall"].includes(value.status);
+  if (ended(run) && (!oldBranch || !ended(restoreRun(oldBranch.run)))) names.push(active.parentId ? "sim_replayed" : "sim_settled");
+  const route = run.cardId.startsWith("Y") ? "young" : run.cardId.startsWith("F") ? "family" : "mixed";
+  for (const name of names) {
+    const body = { token: device.token, name, eventId: name + ":" + active.id, objectId: group.id,
+      route, rulesVersion: String(run.packVersion) };
+    pilotEvents = pilotEvents.then(async () => {
+      const current = pilotDevice();
+      if (!navigator.onLine || !current?.enabled || current.token !== device.token) return;
+      const response = await pilotRequest("anonymous/events", { body });
+      if (!response.ok) pilotStatus.textContent = "有一项观察未送达，试玩进度已照常保留。";
+    }).catch(() => {
+      pilotStatus.textContent = "有一项观察未送达，试玩进度已照常保留。";
+    });
+  }
 }
 
 async function accountSync(control) {
@@ -869,6 +961,7 @@ function render() {
   else renderHome();
 }
 window.addEventListener("storage", (event) => {
+  if (event.key === pilotDeviceKey) showPilotControls();
   if (storageAvailable && event.key === SAVE_KEY && event.newValue !== diskVersion) {
     try {
       const local = readLocal();
@@ -881,6 +974,47 @@ window.addEventListener("storage", (event) => {
     }
   }
 });
+pilotToggle.addEventListener("click", async () => {
+  pilotBusy = true;
+  showPilotControls();
+  try {
+    const device = pilotDevice();
+    if (device) {
+      if (device.enabled) localStorage.setItem(pilotDeviceKey, JSON.stringify({ ...device, enabled: false }));
+      await clearPilotDevice(device);
+    } else {
+      const response = await pilotRequest("anonymous/consent", { body: { enabled: true } });
+      if (!response.ok) throw new Error("匿名观察暂时无法开启。");
+      const { token } = await response.json();
+      localStorage.setItem(pilotDeviceKey, JSON.stringify({ token, enabled: true, linked: false }));
+      pilotStatus.textContent = "匿名观察已开启。";
+    }
+  } catch {
+    if (pilotDevice()?.enabled !== false) pilotStatus.textContent = "没有保存变更，请稍后重试。";
+  } finally {
+    pilotBusy = false;
+    showPilotControls();
+  }
+});
+pilotLink.addEventListener("click", async () => {
+  const device = pilotDevice();
+  if (!device?.enabled) return;
+  pilotLink.disabled = true;
+  try {
+    const response = await pilotRequest("link", { authenticated: true, body: { token: device.token, confirmed: true } });
+    if (!response.ok) throw new Error("关联暂时无法完成。");
+    const current = pilotDevice();
+    if (current?.enabled && current.token === device.token) {
+      localStorage.setItem(pilotDeviceKey, JSON.stringify({ ...current, linked: true }));
+      pilotStatus.textContent = "已关联本机已有的观察记录。后续试玩继续按匿名设备统计。";
+    }
+  } catch {
+    pilotStatus.textContent = "没有关联。请核对真实工作台的试点同意后再试。";
+  } finally {
+    pilotLink.disabled = false;
+    showPilotControls();
+  }
+});
 initialize();
 try {
   cloudId = sessionStorage.getItem(cloudResumeKey);
@@ -888,6 +1022,7 @@ try {
   cloudId = null;
 }
 render();
+void refreshPilot();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/simulation-worker.mjs", { type: "module" }).catch(() => {
     if (navigator.onLine && !navigator.serviceWorker.controller) notification("本机可保存选择。离线重开需先成功加载演练页面。", true);
@@ -896,6 +1031,7 @@ if ("serviceWorker" in navigator) {
 window.addEventListener("offline", () => {
   if (screen === "cloud" || screen === "account-setup") show("home");
   notification("离线演练 · 选择继续保存在此设备");
+  showPilotControls();
 });
 let hiddenCloud = null;
 document.addEventListener("visibilitychange", () => {
@@ -910,4 +1046,7 @@ document.addEventListener("visibilitychange", () => {
     if (navigator.onLine && screen === "cloud") reloadCloud(resume.id, resume.branchId);
   }
 });
-window.addEventListener("online", () => notification("网络已恢复 · 仍可自选是否同步账户"));
+window.addEventListener("online", () => {
+  notification("网络已恢复 · 仍可自选是否同步账户");
+  void refreshPilot();
+});

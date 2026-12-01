@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { check, businessDate, requiredText, ServiceError, localDay } from "./error.mjs";
-import { readBody } from "./http.mjs";
-import { statementPreview } from "./intake.mjs";
+import { readBody, respond } from "./http.mjs";
+import { matchStatementLedger, statementEnvelopeLimit, statementPreview, statementText } from "./statements.mjs";
+import { registerPilotMetricsRoutes } from "./pilot-metrics.mjs";
 import { registerGameRoutes, validateGameBridge } from "./game-routes.mjs";
 import { validateSave } from "../game-save.mjs";
 
@@ -38,7 +39,7 @@ function tryBridgeId(input) {
   return input;
 }
 
-export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, sure, clock = () => new Date(), commerce = [] }) {
+export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, sure, clock = () => new Date(), commerce = [], logger = console }) {
   const routes = [];
   const route = (method, path, run, { status, public: open } = {}) =>
     routes.push({ method, path: new RegExp(`^${path}$`), run, status, public: open });
@@ -56,6 +57,12 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     check(count < 25, 429, "auth_throttle", "请求过多，请稍后再试");
     if (limits.size < 2_000 || limits.has(ip)) limits.set(ip, { window: now, count: count + 1 });
     else throw new ServiceError(429, "auth_throttle", "请求过多，请稍后再试");
+  }
+
+  function observePilot(operation) {
+    if (!pilot) return;
+    try { operation(pilot); }
+    catch (error) { logger.error({ event: "pilot_observation", code: error.code ?? error.name }); }
   }
 
   route("GET", "/healthz", () => ({ status: "ok" }), { public: true });
@@ -90,7 +97,16 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     check(!body.externalAccountId, 422, "external_account_forbidden", "请从专用连接验证外部账户编号");
     return finance.createAccount(actor, { ...body, key: key() });
   }, { status: 201 });
+  route("GET", `/v1/accounts/${resource("id")}/balance-calibrations`, ({ actor, params }) =>
+    finance.listCalibrations(actor, { accountId: params.id }));
+  route("POST", `/v1/accounts/${resource("id")}/balance-calibrations`, async ({ actor, params, data, key }) => {
+    const body = await data();
+    const fields = ["balanceMinor", "asOf", "effectiveAt", "coveredReceiptIds", "version"];
+    check(Object.keys(body).every((name) => fields.includes(name)), 422, "invalid_calibration_source", "从实际来源核对后填写本人余额");
+    return finance.calibrateBalance(actor, { ...body, accountId: params.id, source: "self-reported", key: key() });
+  }, { status: 201 });
   route("GET", "/v1/members", ({ actor }) => finance.listMembers(actor));
+  route("DELETE", `/v1/members/${resource("id")}`, ({ actor, params }) => finance.removeMember(actor, { userId: params.id }));
   route("POST", "/v1/invitations", async ({ actor, data, key }) => {
     const fields = await data();
     const email = requiredText(fields.email, "受邀人邮箱", 254).toLowerCase();
@@ -146,19 +162,22 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
   });
   route("GET", "/v1/transactions", ({ actor, url }) => finance.listTransactions(actor, dateOptions(url)));
   route("GET", `/v1/transactions/${resource("id")}`, ({ actor, params }) => finance.getTransaction(actor, { transactionId: params.id }));
-  route("POST", "/v1/intakes", async ({ actor, data, key }) => {
-    const { text, type, format, accountId } = await data();
+  route("POST", "/v1/intakes", async ({ actor, request, key }) => {
+    const body = await readBody(request, statementEnvelopeLimit);
+    const { text, type, format, accountId } = body;
     if (type !== "statement") return assistant.interpret(text);
     const runKey = key();
-    const preview = statementPreview(text, format);
-    const id = store.once(actor, "statement:" + runKey, { format, accountId, fingerprint: preview.fingerprint }, () => {
+    const preview = statementPreview(statementText(body), format);
+    const sourceKeys = preview.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
+    const matches = finance.getStatementSources(actor, { accountId, sourceKeys });
+    const id = store.once(actor, "statement:" + runKey, { format: preview.format, accountId, fingerprint: preview.fingerprint }, () => {
       const row = { id: randomUUID(), createdAt: clock().toISOString(), accountId, ...preview };
       store.put("statements", actor, row.id, row);
       return row.id;
     });
     const row = store.get("statements", actor, id);
     check(row, 404, "statement_removed", "原账单预览已清除");
-    return row;
+    return matchStatementLedger(row, matches);
   }, { status: 201 });
   route("POST", `/v1/intakes/${resource("id")}/drafts`, async ({ actor, data, params, key }) => {
     const input = await data();
@@ -168,13 +187,16 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     check(Array.isArray(input.ids) && input.ids.length > 0 && input.ids.length <= 100,
       422, "choose_statement_rows", "每次请选择 1–100 行可核对记录");
     const rowIds = [...new Set(input.ids)];
-    const requested = rowIds.map((rowId) => item.rows.find(({ id: current }) => current === rowId));
+    check(!input.accountId || input.accountId === item.accountId, 422, "statement_account_changed", "修改账户后请重新预览账单");
+    const sourceKeys = item.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
+    const preview = matchStatementLedger(item, finance.getStatementSources(actor, { accountId: item.accountId, sourceKeys }));
+    const requested = rowIds.map((rowId) => preview.rows.find(({ id: current }) => current === rowId));
     check(requested.every((row) => row?.state === "ready"), 422, "row_not_ready", "有记录待更正、疑似重复或已排除");
-    const accountId = input.accountId ?? item.accountId;
+    const accountId = item.accountId;
     return { drafts: requested.map((row) => {
       try {
         const fields = normalizedDraft({ accountId, kind: row.kind, amountMinor: row.amountMinor, date: row.date,
-          description: row.description, sourceKey: row.sourceKey, reference: `账单第 ${row.line} 行`, artifactId: item.id });
+          description: row.description, sourceKey: row.sourceKey, occurredAt: row.occurredAt, originalReceiptId: row.originalReceiptId, reference: `账单第 ${row.line} 行`, artifactId: item.id });
         return { line: row.line, draft: finance.createDraft(actor, { ...fields, key: rkey + ":" + row.id }) };
       } catch (error) {
         return { line: row.line, error: error.code ?? "draft_failed", message: error.status ? error.message : "请保留原编号后重试" };
@@ -189,9 +211,19 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
   route("POST", "/v1/plans", async ({ actor, data, key }) => finance.createPlan(actor, { ...await data(), key: key() }), { status: 201 });
   route("PATCH", `/v1/plans/${resource("id")}`, async ({ actor, data, key, params }) =>
     finance.updatePlan(actor, { ...await data(), planId: params.id, key: key() }));
-  route("POST", `/v1/plans/${resource("id")}/reviews`, async ({ actor, data, key, params }) =>
-    finance.reviewPlan(actor, { ...await data(), planId: params.id, key: key() }), { status: 201 });
-  route("POST", "/v1/scenarios", async ({ actor, data }) => finance.forecast(actor, await data()));
+  route("POST", `/v1/plans/${resource("id")}/reviews`, async ({ actor, data, key, params }) => {
+    const result = finance.reviewPlan(actor, { ...await data(), planId: params.id, key: key() });
+    observePilot((p) => {
+      p.recordTrusted(actor, { name: "decision_reviewed", eventId: "review:" + result.review.id, objectId: params.id });
+      p.observeDecision(actor, params.id);
+    });
+    return result;
+  }, { status: 201 });
+  route("POST", "/v1/scenarios", async ({ actor, data }) => {
+    const result = finance.forecast(actor, await data());
+    observePilot((p) => p.observeCalendar(actor, result));
+    return result;
+  });
   route("POST", "/v1/decision-cards", async ({ actor, data, key }) => decisions.consider(actor, await data(), key()), { status: 201 });
   route("GET", `/v1/decision-cards/${resource("id")}`, ({ actor, params }) => decisions.get(actor, params.id));
   route("POST", `/v1/decision-cards/${resource("id")}/choice`, async ({ actor, data, params, key }) =>
@@ -224,7 +256,9 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     validateGameBridge({ store, finance, actor, sourceKey: origin.sourceKey });
     check(Number.isSafeInteger(fields.version) && Number.isSafeInteger(fields.realSnapshotVersion) &&
       /^[a-f0-9]{64}$/.test(fields.confirmDigest ?? ""), 422, "preview_confirmation_required", "请先阅读最新的预览页");
-    return finance.confirmBridgePreview(actor, { ...fields, previewId: params.id, key: key() });
+    const result = finance.confirmBridgePreview(actor, { ...fields, previewId: params.id, key: key() });
+    observePilot((p) => p.recordTrusted(actor, { name: "bridge_confirmed", eventId: "bridge:" + result.planId, objectId: result.planId }));
+    return result;
   }, { status: 201 });
 
   route("GET", "/v1/goals", ({ actor }) => finance.listGoals(actor, {}));
@@ -263,10 +297,16 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     finance.recordPackageAttendance(actor,{...await data(), packageId:params.id, key:key()}), {status:201});
   route("GET", "/v1/progress", ({ actor }) => finance.listRewards(actor));
 
+  route("POST", "/v1/tasks/dispatch", async ({ actor, data, key }) => harness.submit(actor, await data(), key()), { status: 201 });
+  route("GET", `/v1/tasks/${resource("id")}`, ({ actor, params }) => harness.task(actor, params.id));
+  route("GET", `/v1/tasks/${resource("id")}/events`, ({ actor, params, url }) => harness.events(actor, params.id, { after: url.searchParams.get("after") }));
   route("GET", "/v1/assistant/preferences", ({ actor }) => ({ ...assistant.info(), ...assistant.preferences(actor) }));
   route("PUT", "/v1/assistant/preferences", async ({ actor, data }) => assistant.update(actor, await data()));
   route("GET", "/v1/memories", ({ actor }) => ({ items: assistant.memory(actor) }));
   route("POST", "/v1/memories", async ({ actor, data, key }) => assistant.remember(actor, await data(), key()), { status: 201 });
+  route("GET", `/v1/memories/${resource("id")}`, ({ actor, params }) => assistant.readMemory(actor, params.id));
+  route("PATCH", `/v1/memories/${resource("id")}`, async ({ actor, params, data, key }) =>
+    assistant.updateMemory(actor, params.id, await data(), key()));
   route("DELETE", `/v1/memories/${resource("id")}`, ({ actor, params }) => assistant.forget(actor, params.id));
   const currentConversation = (actor, row) => ({ ...row, turns: row.turns.map((turn) => ({
     ...turn, result: turn.result.intent !== "read" ? turn.result : { intent: "read", facts: finance.getBalances(actor, {}) },
@@ -299,6 +339,8 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     return currentConversation(actor, row);
   }, { status: 201 });
 
+  route("GET", "/v1/reminder-preferences", ({ actor }) => preferences.get(actor));
+  route("PUT", "/v1/reminder-preferences", async ({ actor, data }) => preferences.update(actor, await data()));
   route("POST", "/v1/mandates", async ({ actor, data, key }) => mandates.create(actor, await data(), key()), { status: 201 });
   route("GET", "/v1/mandates", ({ actor }) => ({ mandates: mandates.list(actor) }));
   route("GET", `/v1/mandates/${resource("id")}`, ({ actor, params }) => mandates.get(actor, params.id));
@@ -311,27 +353,33 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     const { action } = await data();
     return mandates.acknowledge(actor, params.id, action);
   });
-  route("POST", "/v1/reports", async ({ actor, data }) => mandates.report(actor, await data()));
-  route("POST", "/v1/exports", async ({ actor, data }) => finance.exportFinance(actor, await data()));
-  route("POST", "/v1/privacy/erasure-requests", async ({ actor, data, key }) => {
-    const { scope } = await data();
-    check(["simulation", "memories", "conversations", "statements"].includes(scope),
-      422, "unsupported_erasure_scope", "请选择产品支持的本人与演练资料");
-    const namespaces = {
-      simulation: ["simulation-saves", "game-runs", "game-snapshots", "adopted-game-runs", "bridge-origins"],
-      memories: ["memory"], conversations: ["conversations"], statements: ["statements"],
-    };
-    const idempotency = {
-      simulation: ["game-run:", "game-choice:", "game-branch:", "game-snapshot:"],
-      memories: ["memory:"], conversations: ["conversation:", "new-conversation:"], statements: ["statement:"],
-    };
-    return store.once(actor, "erasure:" + key(), { scope }, () => {
-      let removed = 0;
-      for (const namespace of namespaces[scope]) removed += store.clear(namespace, actor);
-      for (const prefix of idempotency[scope]) store.removePrefix("requests", actor, prefix);
-      return { id: randomUUID(), removed, scope, state: "complete", retention: "已确认财务记录与其审计编号按账本规则保留" };
+  function readReport(actor, id) {
+    const row = store.get("reports", actor, id);
+    check(row, 404, "report_not_found", "未找到本人的报告");
+    const result = mandates.report(actor, row.scope);
+    check(result.visibleAccounts.length === row.scope.accountIds.length, 404, "report_scope_changed", "原报告范围已变化，请按当前授权重做");
+    return { ...result, id, generatedAt: row.generatedAt, asOf: clock().toISOString() };
+  }
+  route("POST", "/v1/reports", async ({ actor, data, key }) => {
+    const { accountIds, from, to } = await data();
+    const scope = { accountIds, from, to };
+    const result = mandates.report(actor, scope);
+    check(result.visibleAccounts.length === accountIds.length, 404, "report_scope_changed", "请选择有报告明细授权的账户");
+    const id = store.once(actor, "report:" + key(), scope, () => {
+      const row = { id: randomUUID(), scope, generatedAt: clock().toISOString() };
+      return store.put("reports", actor, row.id, row).id;
     });
-  }, { status: 201 });
+    return readReport(actor, id);
+  });
+  route("GET", `/v1/reports/${resource("id")}`, ({ actor, params }) => readReport(actor, params.id));
+  route("POST", "/v1/exports", async ({ actor, data, key }) => privacy.createExport(actor, await data(), key()), { status: 201 });
+  route("GET", `/v1/exports/${resource("id")}`, ({ actor, params }) => privacy.readExport(actor, params.id));
+  route("GET", `/v1/exports/${resource("id")}/download`, ({ actor, params, response }) =>
+    respond(response, 200, privacy.downloadExport(actor, params.id), {
+      "Content-Disposition": 'attachment; filename="chicken-egg-export.json"',
+    }));
+  route("POST", "/v1/privacy/erasure-requests", async ({ actor, data, key }) => privacy.requestErasure(actor, await data(), key()), { status: 201 });
+  route("GET", `/v1/privacy/erasure-requests/${resource("id")}`, ({ actor, params }) => privacy.readErasure(actor, params.id));
 
   route("GET", "/v1/connections/sure", ({ actor }) => sure?.status(actor) ?? { available: false, connected: false, writeEnabled: false });
   route("POST", "/v1/connections/sure", async ({ actor, data }) => guardSure().connect(actor, await data()));
@@ -360,6 +408,7 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
       throw new ServiceError(422, "unsupported_game_save", "只能同步由平行世界产生的有效存档");
     }
     return store.transaction(() => {
+      check(!store.get("deleted-simulation-saves", actor, params.id), 410, "save_erased", "这个存档已清除，请用新编号开始");
       const old = store.get("simulation-saves", actor, params.id);
       check(Number.isSafeInteger(expectedVersion) && expectedVersion === (old?.version ?? 0),
         409, "newer_save", "另一台设备有更新的存档");
@@ -368,5 +417,6 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     });
   });
   registerGameRoutes({ route, resource, store, check, finance, clock });
+  if (pilot) registerPilotMetricsRoutes({ route, pilot });
   return [...routes, ...commerce];
 }

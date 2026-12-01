@@ -54,7 +54,7 @@ button:hover, a.button:hover { background: #1b492f; }
 button:active, a.button:active { background: #143624; }
 button:disabled { color: #4c6655; background: #dae6d7; cursor: wait; }
 :focus-visible { outline: 3px solid #a76319; outline-offset: 3px; }
-.sum { display: block; margin-block: 1rem; font-size: clamp(1.6rem, 5vw, 3rem); font-variant-numeric: tabular-nums; }
+.sum { display: block; margin-block: 1rem; font-size: clamp(1.6rem, 5vw, 3rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 details { margin: 1rem 0; padding: .8rem; border: 1px solid var(--line); border-radius: 8px; }
 summary { cursor: pointer; }
 .entry { border-top: 1px solid var(--line); padding: .7rem 0; overflow-wrap: anywhere; }
@@ -69,4 +69,5 @@ summary { cursor: pointer; }
   .tabs { gap: .35rem; }
   .tabs a { padding: .55rem .65rem; }
   .bar { gap: .3rem; }
+  main, section, article { padding-inline: min(1rem, 4vw); }
 }

@@ -13,9 +13,11 @@ export function yuanMinor(value) {
   return minorAmount(Number(yuan) * 100 + Number(cents.padEnd(2, "0")), "金额");
 }
 
+export const statementByteLimit = 25_000_000;
+
 export function csvRows(value, separator = ",") {
-  check(typeof value === "string" && Buffer.byteLength(value) <= 1_048_576,
-    413, "statement_too_large", "账单文字上限为 1 MiB");
+  check(typeof value === "string" && Buffer.byteLength(value) <= statementByteLimit,
+    413, "statement_too_large", "单份账单上限为 25 MB");
   const text = value.replace(/^\uFEFF/, "");
   const records = [];
   let fields = [];
@@ -43,7 +45,10 @@ export function csvRows(value, separator = ",") {
       afterQuote = false;
       if (char !== separator) {
         if (char === "\r" && text[i + 1] === "\n") i += 1;
-        if (fields.some((item) => item !== "")) records.push({ line: startLine, fields });
+        if (fields.some((item) => item !== "")) {
+          check(records.length < 2501, 413, "too_many_rows", "一次最多预览 2,500 行");
+          records.push({ line: startLine, fields });
+        }
         line += 1;
         startLine = line;
         fields = [];

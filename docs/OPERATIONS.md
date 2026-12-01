@@ -8,6 +8,8 @@
 | --- | --- |
 | `DATA_DIR`、`PORT`、`HOST` | 默认 `.local/`、4180、127.0.0.1。开发数据目录单独放置。 |
 | `PUBLIC_ORIGIN` | HTTPS 公开来源。设置后会话使用 Secure cookie。反向代理负责 TLS 与受信任来源，默认禁止公开注册。 |
+| `CHICKEN_EGG_INLINE_WORKER` | 本地默认随产品服务启动站内检查。设为 0 时使用独立的 `node src/worker.mjs`，两者指向同一 `DATA_DIR`。 |
+| `CHICKEN_EGG_PILOT_ENABLED`、`CHICKEN_EGG_PILOT_KEY`、`CHICKEN_EGG_PILOT_ANALYSTS` | 试点默认关闭。开启后仍需参与者明确同意。公开来源配置独立随机密钥，分析员以受控的本人账号 ID 逗号分隔。按批次保管并保持密钥稳定。 |
 | `CHICKEN_EGG_ALLOW_REGISTRATION` | 设为 1 可允许注册。实际运营先落实成人核验、服务说明、账户恢复、注册入口安全和审计。 |
 | `SURE_BASE_URL`、`SURE_CREDENTIAL_KEY_BASE64` | 固定的已授权 Sure origin 和 32 字节密码学随机加密密钥，逐成员连接。设置后仍需在设置里核实本人凭证。 |
 | `SURE_WRITE_ENABLED` | 默认为关闭。隔离实例上验证实际认证、账户权限、幂等回读、并发、余额水位后，才为该实例开启。 |
@@ -23,8 +25,23 @@
 | 本人进入和选择账户 | `/v1/auth/session`、`/v1/home`、`/v1/account-grants` | 可见范围按当前成员和账户授予判定。撤回后旧预览、游戏衍生数据、导出和报告接口重新校验。 |
 | 演练带回 | `/v1/bridge-previews` 与同资源确认 | 记录预览号和来源。旧金额或授权变化要求重新预览，同一意图幂等确认。 |
 | 核实入账 | `/v1/drafts/:id/confirm` | 成功返回同一凭证。Sure 写入中断先从原来源编号查询，保持待核对，重复确认不得创建第二条流水。 |
-| 站内提醒 | `/v1/mandates`、`/v1/inbox` | 以委托、用途、事项与到期日去重，暂停及撤权后停止公开。 |
+| 站内提醒 | `/v1/mandates`、`/v1/inbox`、`/v1/reminder-preferences` | 同一到期或回访事项合并授权。晚到的已读回执不能覆盖办结。偏好按本人、用途和上海时区生效。 |
+| 账单和余额 | `/v1/intakes`、`/v1/accounts/:id/balance-calibrations` | 支持 CSV、TSV 和已结算 JSON；单份 25 MB、最多 2,500 行。预览及匹配不写正式账。余额依据保留测量日、时刻及已覆盖凭证。 |
+| 报告与隐私 | `/v1/reports/:id`、`/v1/exports/:id/download`、`/v1/privacy/erasure-requests/:id` | 报告与 10 分钟导出重新核对授权，删除回执分开列出当前数据与历史备份。 |
+| 受控岗位 | `/v1/tasks/dispatch`、`/v1/tasks/:id/events?after=` | 冻结相对日期，按当前范围读取，输出待核对或已完成步骤。读写权限仍由真实工作台控制。 |
 | 订阅与机构 | `/v1/offers`、`/v1/orders`、`/v1/entitlements` | 订单状态由签名回调核对。报价版本、金额和退款上限不一致时拒绝处理。 |
+
+## 本机容量与恢复
+
+```bash
+node --test
+python3 validation/ledger_cases.py
+node scripts/synthetic-load.mjs --households=1000 --sessions=20 --rate=10 --seconds=10
+node scripts/data-snapshot.mjs backup /absolute/source /absolute/new-backup --source-stopped
+node scripts/data-snapshot.mjs restore /absolute/new-backup /absolute/new-restore
+```
+
+备份前停止共用源目录的产品服务和工人。脚本把通过完整性检查和散列验证的两库组合写到独立的新目录。先启动恢复副本核对会话、余额和同一付款回执；生产还须对齐删除义务、两库与下游账本的对账状态。本机容量演练使用合成工作负载，真实云端延迟和月度指标仍按生产观测。
 
 ## 封测候选核对顺序
 

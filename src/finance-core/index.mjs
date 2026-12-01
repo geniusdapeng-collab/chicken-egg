@@ -270,7 +270,7 @@ export class FinanceService {
       return {
         world: "real",
         household: member.removedAt ? { id: state.household.id, name: "我的个人账本", timezone: state.household.timezone } : state.household,
-        member: membershipView(member), accounts: balances.accounts, balances, totalAvailableMinor: balances.totalAvailableMinor,
+        member: membershipView(member), accounts: balances.accounts, balances, totalAvailableMinor: balances.totalAvailableMinor, knownAvailableMinor: balances.knownAvailableMinor,
         plans: planning.listPlans(state, actor, input, now).plans,
         goals: goals.listGoals(state, actor, input, now, date).goals,
         eggs: goals.listEggs(state, actor, input, now).eggs,
@@ -279,12 +279,30 @@ export class FinanceService {
     });
   }
 
+  calibrateBalance(actor, input) {
+    return this.#current(actor, true, (state, now, date) => ledger.calibrateBalance(state, actor, input, now, date), true);
+  }
+
+  listCalibrations(actor, input) {
+    return this.#current(actor, false, (state, now) => ledger.listCalibrations(state, actor, input, now));
+  }
+
   getBalances(actor, input = {}) {
     return this.#current(actor, false, (state, now, date) => ledger.getBalances(state, actor, input, now, date));
   }
 
   listTransactions(actor, input = {}) {
     return this.#current(actor, false, (state, now) => ledger.listTransactions(state, actor, input, now));
+  }
+
+  getStatementSources(actor, { accountId, sourceKeys }) {
+    return this.#current(actor, false, (state, now) => {
+      const account = ledger.accessAccount(state, actor, accountId, "draft", now);
+      if (!ledger.can(state, actor, account, "transactions", now)) return [];
+      const requested = new Set(sourceKeys);
+      return state.transactions.filter((row) => row.accountId === account.id && row.ownerId === actor && requested.has(row.sourceKey))
+        .map((row) => ledger.receiptView(state, actor, row, now, new Set([account.id])));
+    });
   }
 
   getTransaction(actor, input) {
@@ -574,7 +592,8 @@ export class FinanceService {
         }
         row.rank = rank;
       }
-      return { teamId: team.id, name: team.name, weekStart: monday, weekEnd: advance(monday, 6), rows, asOf: now };
+      return { teamId: team.id, name: team.name, weekStart: monday, weekEnd: advance(monday, 6), rows, asOf: now,
+        canInvite: team.ownerId === actor, joined: team.participants.some(({ userId }) => userId === actor) };
     });
   }
 
