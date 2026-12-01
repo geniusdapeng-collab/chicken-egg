@@ -5,9 +5,52 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>真实工作台 · 小鸡下蛋</title>
   <link rel="stylesheet" href="/finance.css">
+  <link rel="stylesheet" href="/dialogue.css">
   <script type="module" src="/finance.mjs"></script>
 </head>
-<body>
+<body class="conversation-page">
+  <header class="dialogue-bar">
+    <a class="dialogue-brand" href="/" aria-label="小鸡下蛋，回到游戏"><img src="/art/chick.webp" alt="" width="36" height="40">小鸡下蛋</a>
+    <span class="dialogue-world">真实世界</span>
+    <div class="dialogue-bar-actions">
+      <a href="/" aria-label="免费试玩，不用账号">免费试玩</a>
+      <button type="button" id="talk-care" class="dialogue-care">照护优先</button>
+      <button type="button" id="talk-signout" hidden>退出</button>
+    </div>
+  </header>
+  <main class="dialogue-main" id="talk-main">
+    <section class="dialogue-stage" aria-labelledby="talk-heading">
+      <div class="dialogue-identity">
+        <img class="dialogue-avatar" src="/art/chick.webp" width="49" height="55" alt="">
+        <div><h1 id="talk-heading">家庭管家</h1><p id="talk-room">告诉我你想办什么</p></div>
+        <button type="button" id="talk-help" aria-label="查看可以交给管家的事项">能办什么</button>
+      </div>
+      <div id="talk-scroll" class="dialogue-scroll">
+        <div id="talk-start"></div>
+        <div id="talk-subject" class="dialogue-subject" hidden></div>
+        <div id="talk-log" class="dialogue-log" role="log" aria-label="和家庭管家的对话" aria-live="polite"></div>
+        <div id="talk-prompt" class="dialogue-prompt" aria-live="polite" hidden></div>
+      </div>
+      <div class="dialogue-compose" id="talk-compose">
+        <div id="talk-attachments" class="dialogue-attachments" hidden></div>
+        <label class="dialogue-label" for="talk-input">给管家发消息</label>
+        <textarea id="talk-input" aria-label="给管家发消息" placeholder="说一句你想办的事…" maxlength="2000" rows="2" spellcheck="false"></textarea>
+        <div id="talk-field" class="dialogue-field" hidden></div>
+        <input id="talk-secret" class="dialogue-secret" aria-label="密码或密钥" type="password" autocomplete="current-password" hidden disabled>
+        <div class="dialogue-tools">
+          <input type="file" id="talk-files" accept="image/png,image/jpeg,image/webp,audio/wav,.wav,.csv,.tsv,.json" multiple hidden>
+          <button type="button" id="talk-attach" aria-label="添加图片、语音文件或账单" title="支持图片、语音文件或账单">添加附件</button>
+          <button type="button" id="talk-record" aria-label="录一段语音">录语音</button>
+          <button type="button" class="dialogue-send" id="talk-send">发送</button>
+        </div>
+        <label id="talk-model-permission" class="dialogue-model-permission" for="talk-model" hidden>
+          <input id="talk-model" type="checkbox" autocomplete="off">允许用外部文字模型理解这条消息
+        </label>
+        <p id="talk-status" class="dialogue-status" role="status"></p>
+      </div>
+    </section>
+  </main>
+  <template id="operation-templates">
   <header class="bar"><a href="/">小鸡下蛋</a><span class="world">真实世界</span><a href="/" aria-label="免费试玩小鸡下蛋，不用账号">免费试玩</a></header>
   <main>
     <aside id="game-handoff" class="game-handoff" aria-label="从试玩来到这里" hidden></aside>
@@ -339,5 +382,6 @@
     <div id="status" role="status" aria-live="polite"></div>
     <button id="logout" type="button" hidden>退出个人空间</button>
   </main>
+  </template>
 </body>
 </html>

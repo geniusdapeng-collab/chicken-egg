@@ -39,7 +39,7 @@ function tryBridgeId(input) {
   return input;
 }
 
-export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock = () => new Date(), commerce = [], logger = console }) {
+export function buildRoutes({ identity, store, finance, assistant, dialogue, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock = () => new Date(), commerce = [], logger = console }) {
   const routes = [];
   const route = (method, path, run, { status, public: open } = {}) =>
     routes.push({ method, path: new RegExp(`^${path}$`), run, status, public: open });
@@ -353,12 +353,15 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
 
   route("POST", "/v1/tasks/dispatch", async ({ actor, data, key }) => harness.submit(actor, await data(), key()), { status: 201 });
   route("GET", `/v1/tasks/${resource("id")}`, ({ actor, params }) =>
-    accounting.has(actor, params.id) ? accounting.read(actor, params.id) : harness.task(actor, params.id));
+    accounting.has(actor, params.id) ? accounting.read(actor, params.id) :
+      (dialogue.findTask(actor, params.id) ?? harness.task(actor, params.id)));
   route("GET", `/v1/tasks/${resource("id")}/events`, ({ actor, params, url }) => {
     const cursor = { after: url.searchParams.get("after") };
-    return accounting.has(actor, params.id) ? accounting.events(actor, params.id, cursor) : harness.events(actor, params.id, cursor);
+    return accounting.has(actor, params.id) ? accounting.events(actor, params.id, cursor) :
+      (dialogue.taskEvents(actor, params.id, cursor.after) ?? harness.events(actor, params.id, cursor));
   });
-  route("GET", "/v1/assistant/preferences", ({ actor }) => ({ ...assistant.info(), ...assistant.preferences(actor) }));
+  route("GET", "/v1/assistant/preferences", ({ actor }) => ({ ...assistant.info(), ...assistant.preferences(actor),
+    textModel: dialogue.textModelEnabled }));
   route("PUT", "/v1/assistant/preferences", async ({ actor, data }) => assistant.update(actor, await data()));
   route("GET", "/v1/memories", ({ actor }) => ({ items: assistant.memory(actor) }));
   route("POST", "/v1/memories", async ({ actor, data, key }) => assistant.remember(actor, await data(), key()), { status: 201 });
@@ -369,17 +372,28 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
   const currentConversation = (actor, row) => ({ ...row, turns: row.turns.map((turn) => ({
     ...turn, result: turn.result.intent !== "read" ? turn.result : { intent: "read", facts: finance.getBalances(actor, {}) },
   })) });
-  route("POST", "/v1/conversations", ({ actor, key }) => store.once(actor, "new-conversation:" + key(), {}, () => {
-    const conversation = { id: randomUUID(), version: 0, turns: [] };
-    return store.put("conversations", actor, conversation.id, conversation);
-  }), { status: 201 });
-  route("GET", `/v1/conversations/${resource("id")}/turns`, ({ actor, params }) => {
+  route("GET", "/v1/conversations/active", ({ actor }) => dialogue.active(actor));
+  route("POST", "/v1/conversations", async ({ actor, key, request, data }) => {
+    const body = request.headers["content-type"] ? await data() : {};
+    if (body.mode === "dialogue") return dialogue.create(actor, body, key());
+    return store.once(actor, "new-conversation:" + key(), {}, () => {
+      const conversation = { id: randomUUID(), version: 0, turns: [] };
+      return store.put("conversations", actor, conversation.id, conversation);
+    });
+  }, { status: 201 });
+  route("GET", `/v1/conversations/${resource("id")}/turns`, ({ actor, params, url }) => {
+    if (dialogue.handles(actor, params.id)) return dialogue.read(actor, params.id, url.searchParams.get("after"));
     const row = store.get("conversations", actor, params.id);
     check(row, 404, "conversation_missing", "无法读取当前人的对话");
     return currentConversation(actor, row);
   });
-  route("POST", `/v1/conversations/${resource("id")}/turns`, async ({ actor, params, data, key }) => {
-    const { text, world, expectedVersion } = await data();
+  route("POST", `/v1/conversations/${resource("id")}/turns`, async ({ actor, params, data, key, response }) => {
+    const body = await data();
+    if (dialogue.handles(actor, params.id)) {
+      key();
+      return respond(response, 200, await dialogue.submit(actor, params.id, body));
+    }
+    const { text, world, expectedVersion } = body;
     check(world === "real", 409, "world_mismatch", "请先切到真实工作台");
     store.once(actor, "conversation:" + params.id + ":" + key(), { text, expectedVersion }, () => {
       const row = store.get("conversations", actor, params.id);

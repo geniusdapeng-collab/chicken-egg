@@ -175,7 +175,7 @@ export function createPrivacyLifecycle({ store, finance, artifacts, clock = () =
       preferences: fields(preferences, ["roleVoices", "mediaConsent", "updatedAt"]),
       memories: store.list("memory", actor).map((row) => fields(row, ["id", "name", "value", "createdAt", "updatedAt"])),
       conversations: store.list("conversations", actor).map(({ id, version, turns }) => ({ id, version,
-        turns: turns.map((turn) => fields(turn, ["id", "raw"])) })),
+        turns: turns.map((turn) => fields(turn, ["id", "raw", "userText", "createdAt", "attachments"])) })),
       tasks: store.list("harness-tasks", actor).map((row) => ({ ...fields(row, ["id", "version", "createdAt", "status"]), text: row.input.text })),
       originals: artifacts?.list(actor).filter((row) => !row.accountId || statementScope.has(row.accountId)) ?? [],
       statementPreviews: store.list("statements", actor).filter((row) => !row.accountId || statementScope.has(row.accountId))
@@ -231,6 +231,11 @@ export function createPrivacyLifecycle({ store, finance, artifacts, clock = () =
         const completed = scope === "artifacts" ? [{ namespace: "private-artifacts", removed: artifacts.eraseAll(who).length }] :
           rule.records.map((namespace) => ({ namespace, removed: store.clear(namespace, who) }));
         if (scope === "memories") store.scrubLegacyMemoryResponses(who);
+        if (scope === "conversations") {
+          for (const prefix of ["conversation:", "new-conversation:", "dialogue-turn:", "dialogue-new:"]) {
+            store.removePrefix("requests", who, prefix);
+          }
+        }
           const removed = completed.reduce((total, row) => total + row.removed, 0);
         const receipt = { id: randomUUID(), scope, removed, state: "complete_locally", completed,
           completedAt: clock().toISOString(), retention: "已确认账务及其审计引用按账本规则保留",

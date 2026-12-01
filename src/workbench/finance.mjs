@@ -1,11 +1,22 @@
-const get = (id) => document.getElementById(id);
+const template = document.getElementById("operation-templates");
+const operationSource = document.importNode(template.content, true);
+const elements = new Map(Array.from(operationSource.querySelectorAll("[id]"), (element) => [element.getAttribute("id"), element]));
+const get = (id) => elements.get(id);
+const panels = new Map(Array.from(operationSource.querySelectorAll("[data-panel]"), (element) => [element.id, element]));
+const originalSelects = Array.from(operationSource.querySelectorAll("select"));
+const originalDates = Array.from(operationSource.querySelectorAll("[data-today]"));
+const operations = new Map();
+let mountedPanel;
+let offline = !navigator.onLine;
+let activeOperation;
+let nextPanel;
+let preparedPanel;
 const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
 const yuan = (minor) => minor == null ? "待补数据" : currency.format(minor / 100);
 const today = () => new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
 }).format(new Date());
 let dashboard;
-let conversation;
 let draftEditing;
 let bridge;
 let currentUser;
@@ -48,8 +59,15 @@ window.addEventListener("storage", (event) => {
 systemReduction.addEventListener?.("change", (event) => { if (event.matches) clearCoopEffects(); });
 
 function notice(text = "", bad = false) {
-  get("status").textContent = text;
-  get("status").classList.toggle("problem", bad);
+  const status = document.getElementById("talk-status");
+  status.textContent = text;
+  status.classList.toggle("problem", bad);
+}
+
+function notifyState() { document.dispatchEvent(new Event("workbench:state")); }
+
+function showOperation(id, target = document) {
+  target.dispatchEvent(new CustomEvent("workbench:operation", { bubbles: true, detail: { id } }));
 }
 
 async function api(path, { method = "GET", body, key } = {}) {
@@ -131,7 +149,7 @@ async function complete(button, callback) {
   try {
     const message = await callback(keys.get(button));
     if (message) notice(message);
-    else if (get("status").textContent === "正在办理…") notice("");
+    else if (document.getElementById("talk-status").textContent === "正在办理…") notice("");
     keys.delete(button);
   } catch (error) {
     notice(error instanceof TypeError ? "连接中断，请回到原操作重试。" : error.message, true);
@@ -144,13 +162,168 @@ async function complete(button, callback) {
 
 function bind(id, callback) {
   const form = get(id);
-  form.addEventListener("input", () => keys.delete(form.querySelector("button")));
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const button = form.querySelector("button");
-    const data = Object.fromEntries(new FormData(form));
-    complete(button, (key) => callback(data, form, key));
+  const panel = form.closest("[data-panel]")?.id ?? form.closest("section")?.id;
+  const label = form.querySelector("button");
+  const container = form.parentElement;
+  form.remove();
+  operations.set(id, { form, panel, label, container, callback });
+}
+
+function currentOperations(panel) {
+  const stage = !currentUser ? "auth" : dashboard?.needsHousehold ? "setup" : null;
+  if (offline || (stage && panel && panel !== stage)) return [];
+  return Array.from(operations.entries()).filter(([, operation]) => {
+    if (stage) return operation.panel === stage;
+    const node = panels.get(operation.panel);
+    if (!node || (panel && panel !== operation.panel) || operation.form.hidden ||
+        (operation.panel === "bridge" && !bridge?.sourceKey) ||
+        (operation.dynamic && !node.contains(operation.container))) return false;
+    for (let parent = operation.container; parent && parent !== panels.get(operation.panel); parent = parent.parentElement) {
+      if (parent.hidden) return false;
+    }
+    return true;
   });
+}
+
+function dateOperation(area, id, panel, title, dateLabel, callback, min = "") {
+  const button = dom("button", title, area);
+  button.type = "button";
+  const form = document.createElement("form");
+  form.id = id;
+  const label = dom("label", dateLabel, form);
+  const field = dom("input", undefined, label);
+  field.type = "date";
+  field.name = "date";
+  field.required = true;
+  field.min = min;
+  operations.set(id, { panel, form, label: button, container: area, dynamic: true, callback });
+  button.addEventListener("click", () => showOperation(id, button));
+}
+
+function clearDateOperations(prefix) {
+  for (const [id, operation] of operations) if (operation.dynamic && id.startsWith(prefix)) operations.delete(id);
+}
+
+function exposedControls(form, values) {
+  const id = form.getAttribute("id");
+  const discretionary = id === "decision" && (values.purpose ?? form.elements.purpose.value) === "discretionary";
+  const yieldReceipt = id === "draft" && cashYieldKinds.has(values.kind ?? form.elements.kind.value);
+  return Array.from(form.elements).filter((element) => {
+    if (!element.name || element.readOnly || ["hidden", "submit", "button"].includes(element.type) || element.tagName === "FIELDSET") return false;
+    if (id === "decision" && element.closest("#discretionary-fields")) return discretionary;
+    if (id === "draft" && element.name === "reference") return yieldReceipt;
+    return !element.matches(":disabled");
+  });
+}
+
+function fieldTitle(element) {
+  const label = (element.labels?.[0] ?? element.closest("label"))?.cloneNode(true);
+  for (const control of label?.querySelectorAll("input,select,textarea") ?? []) control.remove();
+  return label?.textContent.trim().replace(/\s+/gu, " ") || element.getAttribute("aria-label") || element.name;
+}
+
+function isSecret(id, { type, name }) {
+  return type === "password" || (name === "code" && ["accept", "team-join", "redeem"].includes(id));
+}
+
+function fieldOptions(element, values) {
+  if (element.form.getAttribute("id") === "public-lookup" && Object.hasOwn(values, "productId") && element.name !== "productId") {
+    const product = publicProducts.find(({ id }) => id === values.productId);
+    if (element.name === "locale") return (product?.locales ?? []).map((value) => ({ value, label: value }));
+    return (product?.topics ?? []).map(({ id: value, label }) => ({ value, label }));
+  }
+  return Array.from(element.options).filter((option) => !option.disabled && !option.hidden)
+    .map(({ value, label }) => ({ value, label }));
+}
+
+function describe(id, values = {}) {
+  const operation = currentOperations().find(([name]) => name === id)?.[1];
+  if (!operation) return null;
+  const { form, panel, label } = operation;
+  const fields = exposedControls(form, values).map((element) => {
+    const type = element.tagName === "SELECT" ? (element.multiple ? "multiselect" : "select") :
+      element.tagName === "TEXTAREA" ? "textarea" : element.type;
+    const secret = isSecret(id, element);
+    const options = element.options ? fieldOptions(element, values) : undefined;
+    const value = secret || type === "file" ? "" : type === "checkbox" ? (element.checked ? "on" : "") :
+      type === "multiselect" ? Array.from(element.selectedOptions, (option) => option.value) : element.value;
+    const yieldRequired = id === "draft" && cashYieldKinds.has(values.kind ?? form.elements.kind.value);
+    return { name: element.name, label: fieldTitle(element), type: secret ? "password" : type, value,
+      required: element.required || (yieldRequired && (element.name === "sourceKey" || (element.name === "reference" && !draftEditing?.fields.artifactId))),
+      min: element.min, max: element.max, step: element.step, minLength: element.minLength >= 0 ? element.minLength : undefined,
+      maxLength: element.maxLength >= 0 ? element.maxLength : undefined, pattern: element.pattern,
+      placeholder: element.placeholder, accept: element.accept, options };
+  });
+  return { id, title: label.textContent, panel, fields };
+}
+
+function setField(element, value) {
+  if (element.type === "checkbox") {
+    if (![true, false, "on", ""].includes(value)) throw new Error(`请核对${fieldTitle(element)}`);
+    element.checked = value === true || value === "on";
+  } else if (element.type === "file" && value instanceof File) {
+    const files = new DataTransfer();
+    files.items.add(value);
+    element.files = files.files;
+  } else if (element.multiple && element.tagName === "SELECT" && Array.isArray(value)) {
+    const allowed = new Set(fieldOptions(element, {}).map((option) => option.value));
+    if (value.some((item) => !allowed.has(item))) throw new Error(`请核对${fieldTitle(element)}`);
+    for (const option of element.options) option.selected = value.includes(option.value);
+  } else {
+    if (typeof value !== "string" || (element.type === "file" && value) || element.multiple ||
+        (element.tagName === "SELECT" && value && !fieldOptions(element, {}).some((option) => option.value === value))) {
+      throw new Error(`请核对${fieldTitle(element)}`);
+    }
+    element.value = value;
+    if (element.value !== value && !(element.type === "text" || element.type === "email" || element.type === "textarea")) {
+      throw new Error(`请核对${fieldTitle(element)}`);
+    }
+  }
+}
+
+function validateFields(controls) {
+  for (const element of controls) {
+    const length = element.value.length;
+    if (!element.checkValidity() || (length && element.minLength > length) || (element.maxLength >= 0 && element.maxLength < length)) {
+      throw new Error(`请核对${fieldTitle(element)}${element.validationMessage ? ` · ${element.validationMessage}` : ""}`);
+    }
+  }
+}
+
+async function operate(id, values, requestId) {
+  const operation = currentOperations().find(([name]) => name === id)?.[1];
+  if (!operation) throw new Error("当前无法使用该操作，请重新核对登录和权限。");
+  if (activeOperation) throw new Error("上一项操作仍在办理，请稍后重试。");
+  if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("请填写本次需要的资料。");
+  const { form, panel, container, callback } = operation;
+  const controls = exposedControls(form, values);
+  const names = new Set(controls.map(({ name }) => name));
+  if (Object.keys(values).some((name) => !names.has(name))) throw new Error("有一项资料不适用于当前操作，请重新核对。");
+  activeOperation = id;
+  nextPanel = null;
+  try {
+    const controller = { decision: "purpose", draft: "kind", "public-lookup": "productId" }[id];
+    if (controller && Object.hasOwn(values, controller) && form.elements[controller].value !== values[controller]) {
+      setField(form.elements[controller], values[controller]);
+      form.elements[controller].dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    for (const element of controls) if (Object.hasOwn(values, element.name)) setField(element, values[element.name]);
+    validateFields(controls);
+    const message = await callback(Object.fromEntries(new FormData(form)), form, requestId || crypto.randomUUID());
+    const disclosure = container?.closest("details");
+    if (disclosure) disclosure.open = true;
+    const target = nextPanel ?? (panels.has(panel) ? panel : undefined);
+    if (target === panel && target) preparedPanel = target;
+    return { message, panel: target };
+  } catch (error) {
+    if (error.status === 401 && currentUser) clearPrivateView();
+    if (error instanceof TypeError) throw new Error("连接中断，请从这一项操作重试。");
+    throw error;
+  } finally {
+    for (const element of controls) if (element.type === "file" || isSecret(id, element)) element.value = "";
+    activeOperation = null;
+    nextPanel = null;
+  }
 }
 
 function list(id, rows, empty, build) {
@@ -161,7 +334,7 @@ function list(id, rows, empty, build) {
 }
 
 function options(selector, items, label) {
-  for (const select of document.querySelectorAll(selector)) {
+  for (const select of originalSelects.filter((item) => item.matches(selector))) {
     const previous = new Set(Array.from(select.selectedOptions, ({ value }) => value));
     select.replaceChildren(dom("option", label));
     select.options[0].value = "";
@@ -194,71 +367,39 @@ function renderOpening() {
     .map(({ id, description }) => ({ id, label: description })), "不延后");
 }
 
-function setHash(value) { if (location.hash === "#" + value) return panel(); location.hash = value; }
-
-function renderGameHandoff() {
-  const area = get("game-handoff");
-  area.replaceChildren();
-  const target = location.hash;
-  if (!["#bridge", "#care"].includes(target)) {
-    area.hidden = true;
-    return;
-  }
-  area.hidden = false;
-  if (target === "#care") {
-    dom("strong", "先处理照护", area);
-    dom("p", "现在可以离开页面照顾家人。有空再回来记付款或报销。你的试玩进度保留在此设备。", area);
-  } else {
-    let preview;
-    try { preview = JSON.parse(sessionStorage.getItem("chicken-egg.bridge.v1") ?? "null"); }
-    catch { preview = null; }
-    const title = typeof preview?.title === "string" ? preview.title.trim().slice(0, 160) : "";
-    const price = Number.isSafeInteger(preview?.amountMinor) && preview.amountMinor >= 0 ? " · " + yuan(preview.amountMinor) : "";
-    dom("strong", title ? "从游戏带来的待确认事项" : "把一个决定带回现实", area);
-    if (title) dom("p", title + price, area);
-    dom("p", title ? "这项选择还没进真实账本。登录后可以先预览，主动确认只会建立待办。" : "先返回试玩，在一局的结算页选择想带回的事。", area);
-  }
-  const back = dom("a", "返回游戏", area);
-  back.href = "/";
+function openPanel(panel) {
+  if (activeOperation) nextPanel = panel;
+  else document.dispatchEvent(new CustomEvent("workbench:panel", { detail: { panel } }));
 }
 
-function showGate(signedIn) {
-  get("auth").hidden = signedIn;
-  get("setup").hidden = true;
-  get("workspace").hidden = true;
-  get("logout").hidden = !signedIn;
-  if (!signedIn) {
-    currentUser = null;
-    dashboard = null;
-    conversation = null;
-  }
+function showGate() {
+  currentUser = null;
+  dashboard = null;
+  clearView();
+  notifyState();
 }
 
 async function load() {
   const { user } = await api("/v1/auth/session");
+  const home = await api("/v1/home");
   currentUser = user;
-  showGate(true);
-  dashboard = await api("/v1/home");
-  get("setup").hidden = !dashboard.needsHousehold;
-  get("workspace").hidden = !!dashboard.needsHousehold;
-  if (dashboard.needsHousehold) return;
-  renderOpening();
-  await panel();
+  dashboard = home;
+  if (!dashboard.needsHousehold) renderOpening();
+  notifyState();
+}
+
+function readBridge() {
+  try { bridge = JSON.parse(sessionStorage.getItem("chicken-egg.bridge.v1") ?? "null"); }
+  catch { bridge = null; }
+  if (!bridge || typeof bridge.title !== "string" || !bridge.title.trim()) bridge = null;
 }
 
 function seedBridge() {
-  if (bridge) return;
-  try { bridge = JSON.parse(sessionStorage.getItem("chicken-egg.bridge.v1") ?? "null"); }
-  catch (error) {
-    bridge = null;
-    notice("找不到完整的演练选择，请回到演练结算重新带回。", true);
-  }
   const form = get("bridge-form");
-  if (bridge) {
-    form.elements.title.value = bridge.title ?? "";
-    form.elements.amount.value = bridge.amountMinor == null ? "" : (bridge.amountMinor / 100).toString();
-    form.elements.dueDate.value = bridge.dueDate || today();
-  } else notice("请先从一局演练带回一个决定。", true);
+  if (!bridge) return;
+  form.elements.title.value = bridge.title;
+  form.elements.amount.value = bridge.amountMinor == null ? "" : (bridge.amountMinor / 100).toString();
+  form.elements.dueDate.value = bridge.dueDate || today();
 }
 
 const panelReaders = {
@@ -266,26 +407,35 @@ const panelReaders = {
   plans: renderPlans, goals: async () => { renderGoals(); await renderGoalShares(); }, reports: renderReports, settings: renderSettings, membership: renderCommerce,
 };
 
-async function panel() {
-  if (!dashboard || dashboard.needsHousehold) return;
-  const value = location.hash.slice(1);
+function clearView() {
   clearCoopEffects();
-  if (value !== "membership") stopExposure?.();
-  const selected = Array.from(document.querySelectorAll("[data-panel]")).some(({ id }) => id === value) ? value : "home";
-  if (selected === "care") notice();
-  for (const item of document.querySelectorAll("[data-panel]")) item.hidden = item.id !== selected;
-  for (const item of document.querySelectorAll(".tabs a")) {
-    if (item.hash === "#" + selected) item.setAttribute("aria-current", "page");
-    else item.removeAttribute("aria-current");
+  stopExposure?.();
+  mountedPanel?.remove();
+  mountedPanel = null;
+}
+
+async function view(panel, host) {
+  const node = panels.get(panel);
+  if (!node || offline || !currentUser || dashboard?.needsHousehold) return;
+  if (mountedPanel !== node) clearView();
+  mountedPanel = node;
+  node.hidden = false;
+  node.classList.add("dialogue-detail");
+  host.replaceChildren(node);
+  if (preparedPanel === panel) preparedPanel = null;
+  else {
+    try { await panelReaders[panel]?.(); }
+    catch (error) {
+      if (error.status === 401) clearPrivateView();
+      throw error;
+    }
   }
-  const heading = get(selected).querySelector("h2");
-  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: selected !== "care" }); }
-  await panelReaders[selected]?.();
 }
 
 async function refresh() {
   dashboard = await api("/v1/home");
   renderOpening();
+  notifyState();
 }
 
 const cashYieldKinds = new Set(["interest", "dividend"]);
@@ -307,17 +457,14 @@ function fillCandidate(candidate) {
   form.elements.date.value = candidate.date || today();
   form.elements.description.value = candidate.description;
   updateYieldEvidence();
-  form.elements.description.focus();
 }
 
 get("draft").elements.kind.addEventListener("change", updateYieldEvidence);
 
 async function renderDrafts() {
   const [{ drafts }, { enabled }] = await Promise.all([api("/v1/drafts"), api("/v1/artifacts")]);
-  for (const id of ["media-retention", "statement-retention"]) {
-    get(id).hidden = !enabled;
-    get(id).disabled = !enabled;
-  }
+  get("statement-retention").hidden = !enabled;
+  get("statement-retention").disabled = !enabled;
   list("draft-list", drafts, "暂无草稿。", (item, area) => {
     const fields = item.fields;
     dom("strong", `${fields.description} · ${yuan(fields.amountMinor)}`, area);
@@ -334,7 +481,7 @@ async function renderDrafts() {
         fillCandidate({ ...fields, kind: fields.kind === "yield" ? fields.yieldComponent : fields.kind });
         for (const field of ["accountId", "targetAccountId", "sourceKey", "reference", "planId", "originalReceiptId"]) form.elements[field].value = fields[field] ?? "";
         form.querySelector("button").textContent = "保存修改";
-        form.scrollIntoView({ block: "start" });
+        showOperation("draft", area);
       });
       if (item.status === "prepared") control(area, "查看原入账任务", async () => {
         const { task } = await api(`/v1/drafts/${item.id}/accounting-task`);
@@ -451,6 +598,7 @@ async function renderPlans() {
     select.value = id === "title-select" ? progress.title ?? "" : current;
   }
   get("progress").textContent = `已有 ${progress.balancePoints} 分。今天 ${progress.todayPoints} 分；完成复盘 ${progress.reviewDayCount} 天。`;
+  clearDateOperations("plan-date-");
   list("plan-list", plans, "暂无现实待办。", (item, area) => {
     dom("strong", `${item.description} · 预计 ${yuan(item.amountMinor)}`, area);
     dom("p", `${item.date} · 已核实 ${yuan(item.paidMinor)} · 待核对 ${yuan(item.remainingMinor)}`, area);
@@ -460,7 +608,7 @@ async function renderPlans() {
       get("draft").elements.planId.value = item.id;
       get("draft").elements.description.value = item.description;
       get("draft").elements.accountId.value = item.accountId;
-      return setHash("intake");
+      showOperation("draft", area);
     });
     control(area, "这次没买", async (token) => {
       await post(`/v1/plans/${item.id}/reviews`, { version: item.version, outcome: "not-purchased" }, token);
@@ -470,13 +618,10 @@ async function renderPlans() {
       await post(`/v1/plans/${item.id}/reviews`, { version: item.version, outcome: "worthwhile" }, token);
       await refresh(); await renderPlans(); return "已保存复盘";
     });
-    const change = dom("input", undefined, area);
-    change.type = "date"; change.min = today(); change.setAttribute("aria-label", "新的计划日期");
-    control(area, "改到这天", async (token) => {
-      if (!change.value) throw new Error("先选择新的日期");
-      await patch(`/v1/plans/${item.id}`, { version: item.version, action: "reschedule", changes: { date: change.value } }, token);
+    dateOperation(area, `plan-date-${item.id}`, "plans", "改到另一天", "新的计划日期", async ({ date }, form, token) => {
+      await patch(`/v1/plans/${item.id}`, { version: item.version, action: "reschedule", changes: { date } }, token);
       await refresh(); await renderPlans(); return "已更新日期";
-    });
+    }, today());
   });
 }
 
@@ -586,7 +731,7 @@ async function renderReports() {
         latest.textContent = "站外渠道 · " + (deliveryNames[result.external.state] ?? "待核对");
       }
       if (result.report) renderReport(result.report);
-      else if (result.targetId && !result.external) setHash("plans");
+      else if (result.targetId && !result.external) openPanel("plans");
     });
     if (item.state !== "resolved") control(area, "已办", async () => {
       await post("/v1/notifications/" + item.id + "/actions", { action: "resolved" }); await renderReports();
@@ -663,7 +808,7 @@ async function renderSettings() {
       form.elements.name.value = item.name;
       form.elements.value.value = item.value;
       form.querySelector("button").textContent = "保存这项修改";
-      form.elements.name.focus();
+      showOperation("memory", area);
     });
     control(area, "清除此项", async () => { await api("/v1/memories/" + item.id, { method: "DELETE" }); await renderSettings(); });
   });
@@ -960,15 +1105,17 @@ bind("register", async (fields, form) => {
   return "个人空间已建立";
 });
 function clearPrivateView() {
-  get("workspace").replaceChildren();
-  get("workspace").hidden = true;
+  ++workbenchEpoch;
+  bridge = null;
   sessionStorage.removeItem("chicken-egg.bridge.v1");
+  showGate();
   location.replace("/finance");
 }
-get("logout").addEventListener("click", () => complete(get("logout"), async () => {
-  await post("/v1/auth/logout", {});
+
+async function signOut(requestId) {
+  await post("/v1/auth/logout", {}, requestId);
   clearPrivateView();
-}));
+}
 bind("household", async (fields) => { await post("/v1/households", fields); await load(); return "账本已建立"; });
 bind("accept", async ({ code }, form, token) => {
   const preview = await post("/v1/invitations/inspect", { token: code }, token);
@@ -994,7 +1141,7 @@ bind("start-account", async (fields, form, token) => {
   for (let index = 0; index < future.length; index += 1) {
     await post("/v1/plans", { ...future[index], accountId: account.id }, token + ":" + index);
   }
-  form.reset(); form.elements.asOf.value = today(); await refresh(); await setHash("calendar");
+  form.reset(); form.elements.asOf.value = today(); await refresh(); openPanel("calendar");
   return "起始资料已保存";
 });
 function accountingMessage(task) {
@@ -1034,28 +1181,8 @@ bind("task-read", async ({ id }) => {
   renderTask(await api("/v1/tasks/" + encodeURIComponent(id)));
   return "已读取当前权限下的原任务";
 });
-bind("conversation", async ({ text, purchaseDate, purchaseAmount }, form, token) => {
-  const task = await post("/v1/tasks/dispatch", { text, world: "real",
-    ...(purchaseDate ? { purchaseDate } : {}),
-    ...(purchaseAmount ? { plannedExpenseMinor: cents(purchaseAmount) } : {}),
-  }, token + ":roles");
-  if (!conversation) conversation = await post("/v1/conversations", {}, token + ":conversation");
-  const result = await post(`/v1/conversations/${conversation.id}/turns`, {
-    text, world: "real", expectedVersion: conversation.version,
-  }, token);
-  conversation = result;
-  const turn = result.turns.at(-1).result;
-  renderTask(task);
-  const draft = task.steps.find(({ kind }) => kind === "draft")?.result?.candidate;
-  if (draft) { fillCandidate(draft); return "已填草稿建议，请核对实际账户与日期。"; }
-  if (turn.intent === "read") return "所选范围可用 " + yuan(turn.facts.totalAvailableMinor);
-  if (turn.intent === "scenario" && !task.steps.some(({ kind }) => kind === "forecast")) {
-    await setHash("calendar"); return "已打开现金日历。请填写你想比较的日期和钱。";
-  }
-  if (task.steps.some(({ kind }) => kind === "forecast")) return "已在原任务下方列出试算结果或待补条件";
-  if (turn.intent === "care") { await setHash("care"); return "已切到照护优先"; }
-  return turn.question ?? "请补充这笔事";
-});
+get("conversation")?.remove();
+get("media")?.closest("details")?.remove();
 function fileBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1065,24 +1192,6 @@ function fileBase64(file) {
     reader.readAsDataURL(file);
   });
 }
-bind("media", async (fields, form, token) => {
-  const file = fields.file;
-  if (!file?.size || file.size > 10_000_000) throw new Error("请选择一份有效文件，图片不超过 10 MB，录音不超过 4 MB。");
-  const encoded = await fileBase64(file);
-  const mime = file.type === "audio/x-wav" || /\.wav$/iu.test(file.name) ? "audio/wav" : file.type;
-  const kind = mime.startsWith("audio/") ? "audio" : "image";
-  let input = { mime, kind, content: encoded };
-  if (fields.retain === "on") {
-    const artifact = await post("/v1/artifacts", { ...input, consent: true }, token + ":artifact");
-    if (artifact.state !== "available") throw new Error("原件已结束留存，请重新选择文件");
-    input = { artifactId: artifact.id };
-  }
-  const result = await post("/v1/intakes/media", { ...input, shareWithProvider: fields.consent === "on" }, token);
-  if (!result.text) return "这份材料已识别过，请从此前的核对控件继续或手填。";
-  get("conversation").elements.text.value = result.text.slice(0, 2000);
-  form.reset();
-  return "识别文字已填入输入框，请先核对";
-});
 bind("draft", async (fields, form, token) => {
   const yieldReceipt = cashYieldKinds.has(fields.kind);
   const reference = fields.reference?.trim();
@@ -1116,8 +1225,12 @@ bind("statement", async (fields, form, token) => {
     source = { artifactId: artifact.id };
   }
   const item = await post("/v1/intakes", { type: "statement", ...source, accountId: fields.accountId, format: fields.format }, token);
+  const statementStates = { ready: "可核对", matched: "已匹配原账", duplicate: "重复", conflict: "资料冲突",
+    invalid: "无法读取", "needs-edit": "待补资料" };
   list("statement-results", item.rows, "账单没有记录", (row, area) => {
-    dom("p", `第 ${row.line} 行 · ${row.description ?? row.reason ?? row.state} · ${row.amountMinor == null ? "" : yuan(row.amountMinor)} · ${row.state}`, area);
+    const fields = ["第 " + row.line + " 行", row.description ?? row.reason,
+      row.amountMinor == null ? null : yuan(row.amountMinor), statementStates[row.state] ?? "待核对"];
+    dom("p", fields.filter(Boolean).join(" · "), area);
     if (row.reason && row.description) dom("p", row.reason, area);
     if (row.state === "ready") {
       const box = dom("input", undefined, area);
@@ -1177,6 +1290,7 @@ get("decision").elements.purpose.addEventListener("change", ({ target }) => {
   const disabled = target.value !== "discretionary";
   get("discretionary-fields").hidden = disabled;
   get("discretionary-fields").disabled = disabled;
+  clearDateOperations("decision-date-");
   get("decision-result").replaceChildren();
   clearPublicProof(); renderPublicQueryOptions();
 });
@@ -1205,6 +1319,7 @@ bind("decision", async (fields, form, token) => {
     amountMinor: cents(fields.amount), description: fields.description } : {};
   const result = await post("/v1/decision-cards", { ...detail, purpose: fields.purpose }, token);
   const area = get("decision-result");
+  clearDateOperations("decision-date-");
   area.replaceChildren();
   if (result.role === "老丈人") {
     const { scene, subject } = coopScene(area, "coop-role-scene");
@@ -1219,17 +1334,18 @@ bind("decision", async (fields, form, token) => {
   }
   if (!result.id) return;
   if (result.minimum != null) dom("p", "最低可用 " + yuan(result.minimum), area);
-  const later = dom("input", undefined, area);
-  later.type = "date"; later.setAttribute("aria-label", "把计划改到哪一天");
-  for (const [action,label] of [["buy","按这个计划买"],["delay","改为所选日期"],["skip","先不买"],["cool","冷静 24 小时"]]) {
-    control(area, label, async (requestKey) => {
-      if (action === "delay" && !later.value) throw new Error("请先选择新的日期");
-      const next = await post("/v1/decision-cards/" + result.id + "/choice",
-        { action, version: result.version, ...(action === "delay" ? { date: later.value } : {}) }, requestKey);
-      area.replaceChildren(dom("p", next.message));
-      await refresh(); await renderPlans(); return next.message;
-    });
+  const choose = async (action, requestKey, date) => {
+    const next = await post("/v1/decision-cards/" + result.id + "/choice",
+      { action, version: result.version, ...(date ? { date } : {}) }, requestKey);
+    clearDateOperations("decision-date-");
+    area.replaceChildren(dom("p", next.message));
+    await refresh(); await renderPlans(); return next.message;
+  };
+  for (const [action, label] of [["buy", "按这个计划买"], ["skip", "先不买"], ["cool", "冷静 24 小时"]]) {
+    control(area, label, (requestKey) => choose(action, requestKey));
   }
+  dateOperation(area, `decision-date-${result.id}`, "plans", "改到另一天", "把计划改到哪一天",
+    ({ date }, form, requestKey) => choose("delay", requestKey, date), today());
 });
 bind("plan", async (fields, form, token) => {
   await post("/v1/plans", { ...fields, amountMinor: cents(fields.amount), mandatory: fields.mandatory === "on",
@@ -1247,7 +1363,7 @@ bind("bridge-form", async (fields, form, token) => {
     const result = await post(`/v1/bridge-previews/${preview.id}/confirm`, { version: preview.version, confirmDigest: preview.confirmDigest,
       realSnapshotVersion: preview.realSnapshotVersion }, confirmKey);
     sessionStorage.removeItem("chicken-egg.bridge.v1"); bridge = null;
-    await refresh(); await setHash("plans"); return "已建一项待办 · " + result.planId;
+    await refresh(); openPanel("plans"); return "已建一项待办 · " + result.planId;
   });
   return "已经预览。确认计划后也要等实付才能记账。";
 });
@@ -1348,10 +1464,9 @@ bind("data-controls", async ({ operation }, form, token) => {
     await renderSettings();
   }
   if (operation === "conversations") {
-    conversation = null;
     get("assistant-outcome").replaceChildren();
-    get("conversation").reset();
     get("task-read").reset();
+    document.dispatchEvent(new Event("workbench:reset"));
   }
   if (operation === "artifacts") await renderOriginals();
   if (operation === "statements") {
@@ -1369,21 +1484,33 @@ bind("redeem", async ({ code }, form, token) => {
   return "已核对福利";
 });
 
-for (const input of document.querySelectorAll("[data-today]")) input.value = today();
+for (const input of originalDates) input.value = today();
+for (const detail of operationSource.querySelectorAll("[data-panel] details")) {
+  if (Array.from(detail.children).every((element) => element.tagName === "SUMMARY")) detail.remove();
+}
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
-window.addEventListener("hashchange", () => {
-  renderGameHandoff();
-  panel().catch((error) => notice(error.message, true));
+document.addEventListener("click", (event) => {
+  const link = event.target.closest?.("a[href^='#']");
+  if (!link || !mountedPanel?.contains(link) || !panels.has(link.hash.slice(1))) return;
+  event.preventDefault();
+  openPanel(link.hash.slice(1));
 });
 window.addEventListener("offline", () => {
   ++workbenchEpoch;
-  stopExposure?.();
-  get("workspace").hidden = true;
-  for (const id of ["report-result", "investment-output", "portfolio-output", "semester-result", "statement-results", "assistant-outcome", "forecast-basis", "forecast-result", "public-proof-result"]) {
-    get(id).replaceChildren();
-  }
+  offline = true;
+  showGate();
   notice("已离线。重新连接并验证授权后才能查看真实账务。", true);
 });
 window.addEventListener("online", () => location.reload());
-renderGameHandoff();
-try { await load(); } catch (error) { showGate(false); if (error.status !== 401) notice(error.message, true); }
+readBridge();
+const { startDialogue } = await import("/dialogue-ui.mjs");
+startDialogue({
+  api, clearView, describe, operate, signOut, view,
+  list: (panel) => currentOperations(panel).filter(([, { dynamic }]) => !dynamic)
+    .map(([id, { label }]) => ({ id, title: label.textContent })),
+  state: () => ({ user: currentUser, dashboard, offline, bridge: bridge ? { title: bridge.title.slice(0, 160),
+    amountMinor: Number.isSafeInteger(bridge.amountMinor) && bridge.amountMinor >= 0 ? bridge.amountMinor : null,
+    dueDate: typeof bridge.dueDate === "string" ? bridge.dueDate : null } : null }),
+});
+try { if (!offline) await load(); }
+catch (error) { showGate(); if (error.status !== 401) notice(error.message, true); }
