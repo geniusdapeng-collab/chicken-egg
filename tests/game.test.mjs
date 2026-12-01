@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { amount, choose, compareRuns, rewind, startRun } from "../src/game.mjs";
+import { storyMotion, storyStop } from "../src/demo/visuals.mjs";
 
 function defaultY01() {
   let run = startRun("Y01");
@@ -163,9 +164,49 @@ test("当前内容更新后可读回锁定的旧卡包", async () => {
   const latest = advance(startRun("Y01"));
   assert.equal(old.packVersion, 1);
   assert.equal(old.nextChoice.help, undefined);
-  assert.equal(latest.packVersion, 2);
+  assert.equal(latest.packVersion, 3);
   assert.match(latest.nextChoice.help, /打开日历/);
   assert.deepEqual(restoreRun(packRun(old)), old);
   assert.equal(choose(old, "coat", "skip").balanceMinor, 90000);
-  assert.throws(() => startRun("Y01", {}, 3), RangeError);
+  assert.throws(() => startRun("Y01", {}, 4), RangeError);
+});
+
+
+test("地图读到必付来源，重生回原节点，收蛋与孵化分开，急需照护始终静止", () => {
+  const starting = startRun("Y01");
+  assert.deepEqual(starting.timeline.filter(({ required }) => required).map(({ id, deltaMinor }) => [id, deltaMinor]), [["rent", -240000]]);
+  assert.equal(storyStop(starting), "bills");
+  assert.equal(storyMotion(null, starting).effect, "travel");
+  const settled = defaultY01();
+  const buying = rewind(settled, "coat");
+  assert.deepEqual(storyMotion(settled, buying, true), { from: "end", stop: "choice", effect: "rewind" });
+  assert.deepEqual(storyMotion(buying, settled), { from: "choice", stop: "end", effect: "settle" });
+  const lesson = startRun("L01");
+  assert.equal(storyMotion(null, lesson).effect, "egg");
+  assert.equal(storyMotion(lesson, choose(lesson, "egg", "keep")).effect, "egg");
+  assert.equal(storyMotion(lesson, choose(lesson, "egg", "hatch")).effect, "hatch");
+  const care = startRun("F03");
+  assert.equal(storyMotion(null, care).effect, undefined);
+  assert.equal(storyMotion(care, choose(care, "care", "paid")).effect, undefined);
+});
+
+
+test("新版午餐日历逐日演练，保存和重生保持原版与原条件", async () => {
+  const { packRun, restoreRun } = await import("../src/game.mjs");
+  const original = startRun("Y01");
+  const choice = "lunch-101111110000001";
+  const scheduled = choose(original, "meals", choice);
+  assert.equal(scheduled.nextChoice.id, "shopping");
+  assert.deepEqual(scheduled.timeline.filter(({ id }) => id.startsWith("lunch-")).map(({ day, deltaMinor }) =>
+    [day, deltaMinor]), [7, 9, 10, 11, 12, 13, 14, 21].map((day) => [`第 ${day} 日`, -2000]));
+  const close = (run) => choose(choose(run, "shopping", "one"), "coat", "skip");
+  const tracked = close(scheduled);
+  assert.equal(tracked.balanceMinor, 132000);
+  assert.deepEqual(restoreRun(packRun(tracked)), tracked);
+  const edited = close(choose(rewind(tracked, "meals"), "meals", "lunch-101111110000000"));
+  assert.equal(compareRuns(tracked, edited).sameConditions, true);
+  assert.equal(compareRuns(tracked, edited).differenceMinor, 2000);
+  assert.equal(tracked.selections.meals, choice);
+  assert.throws(() => choose(startRun("Y01", {}, 2), "meals", choice), /不属于/);
+  assert.throws(() => choose(original, "meals", "lunch-101"), /不属于/);
 });
