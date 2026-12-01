@@ -1202,7 +1202,7 @@ function renderPlay() {
   const card = cardById(run.cardId);
   const panel = element("section", "", "panel play-panel");
   const attempt = group.branches.findIndex((branch) => branch.id === active.id) + 1;
-  panel.append(element("p", "平行世界 · 第 " + attempt + " 局 · 模拟日期 " + run.day + " · " + card.title, "meta"));
+  panel.append(element("p", "第 " + attempt + " 局 · " + run.day, "meta"));
   if (run.input.variant) panel.append(element("p", card.variants[run.input.variant], "kicker"));
   const title = heading(run.nextChoice?.label ?? localEndingTitle(run));
   const status = element("div", "", "play-status");
