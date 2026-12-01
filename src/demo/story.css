@@ -452,3 +452,17 @@
   .play-panel .choice-card { padding: .52em .59em; line-height: 1.32; }
 }
 .play-status .spendable-record { color: #584c34; font-size: .87rem; font-variant-numeric: tabular-nums; }
+.practice-receipt {
+  display: grid;
+  gap: 5px;
+  padding: 10px 14px;
+  border: 1px solid #c5d0ad;
+  border-radius: 14px;
+  background: #f5f7eb;
+}
+.practice-receipt h2, .practice-receipt p { margin: 0; }
+.practice-receipt h2 { font-size: 1rem; }
+.practice-habit { color: #394b36; }
+.practice-receipt button { justify-self: start; min-height: 44px; margin-top: 1px; }
+.shop-entry { min-height: 44px; margin-block: 2px 6px; }
+.shop-terms > summary { min-height: 44px; padding-block: 10px; }
