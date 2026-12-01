@@ -77,6 +77,65 @@ function y02(input, picked) {
   return events.sort((a, b) => a.day - b.day);
 }
 
+function y03(_input, picked) {
+  const trialDays = 7;
+  const renewalMinor = yuan(39);
+  const exportMinor = yuan(29);
+  const exportPrice = exportMinor / 100;
+  const renewalPrice = renewalMinor / 100;
+  const oneTime = { metrics: { oneTimePaidMinor: exportMinor } };
+  const events = [
+    choice("trial-offer", 1, "剪辑应用弹出“0 元试用”，你要开吗？", [
+      option("trial", `试用 ${trialDays} 天，开通自动续费`),
+      option("buy-once", `只付 ${exportPrice} 元，导出这一支视频`, exportMinor, oneTime),
+      option("skip", "都先不要"),
+    ], { temptation: true,
+      help: `${trialDays} 天试用期内付 0 元。第 ${trialDays + 1} 天起按月续费，每月 ${renewalPrice} 元，可在订阅设置取消。单次导出只付 ${exportPrice} 元，无订阅。本关使用模拟余额。` }),
+  ];
+  if (picked["trial-offer"] !== "trial") return events;
+  events.push(
+    money("renewal-notice", 3, "收到下期扣款提醒", 0,
+      { note: `第 ${trialDays + 1} 日将扣 ${renewalPrice} 元，可在应用的订阅设置中提前关闭续费。` }),
+    choice("renewal", trialDays, "明天就是首次续费日，你要继续用吗？", [
+      option("cancel", "关掉自动续费，试用结束后停用"),
+      option("keep", `保留订阅，明日付首月 ${renewalPrice} 元`),
+      option("switch-once", `关掉续费，只买 ${exportPrice} 元单次导出`, exportMinor, oneTime),
+    ], { help: `不取消就会在第 ${trialDays + 1} 日扣 ${renewalPrice} 元。今天取消仍可用到试用结束。本局只演到首期。` }),
+  );
+  if (picked.renewal === "keep") {
+    events.push(money("first-renewal", trialDays + 1, "试用结束，模拟首次月费", -renewalMinor,
+      { required: true, metrics: { renewalPaidMinor: renewalMinor } }));
+  }
+  return events;
+}
+
+function y04(_input, picked) {
+  const cashMinor = yuan(1080);
+  const paymentMinor = yuan(99);
+  const payments = 12;
+  const totalMinor = paymentMinor * payments;
+  const price = cashMinor / 100;
+  const monthly = paymentMinor / 100;
+  const total = totalMinor / 100;
+  const extra = (totalMinor - cashMinor) / 100;
+  const events = [
+    choice("payment-method", 1, `试听很满意，结账页写着“每期 ${monthly} 元”`, [
+      option("cash", `一次付清 ${price} 元`, cashMinor, { metrics: { paidMinor: cashMinor, payments: 1 } }),
+      option("installments", `每期 ${monthly} 元，共 ${payments} 期`, paymentMinor,
+        { metrics: { paidMinor: paymentMinor, payments: 1 } }),
+      option("skip", "今天先不买"),
+    ], { temptation: true,
+      help: `同款同配置。一次付清 ${price} 元。分期首期今日付 ${monthly} 元，其后每隔 30 天付一期；全部共 ${total} 元，比一次付清多 ${extra} 元。本关只演练这些已列费用。` }),
+  ];
+  if (picked["payment-method"] === "installments") {
+    for (let period = 2; period <= payments; period++) {
+      events.push(money(`installment-${period}`, 1 + (period - 1) * 30, `模拟第 ${period} / ${payments} 期还款`, -paymentMinor,
+        { required: true, metrics: { paidMinor: paymentMinor, payments: 1 } }));
+    }
+  }
+  return events;
+}
+
 function f01(input) {
   const extraClasses = input.variant === "makeup-classes" ? 4 : 0;
   const days = input.lessonDays ?? Array.from({ length: 8 + extraClasses }, (_, index) => index + 1);
@@ -220,6 +279,11 @@ const versionOne = Object.freeze({
     { variant: "missing-fees", variantLabel: "另一个情景：月结明细缺失" }),
 });
 
+const consumerPractice = Object.freeze({
+  Y03: card("Y03", "剪片工具限时 0 元试用", "消费练习", yuan(300), y03),
+  Y04: card("Y04", "看中的耳机每期 99 元", "消费练习", yuan(1600), y04),
+});
+
 function coatReminder(event) {
   return event.id === "coat" ? { ...event, help: "决定前可以打开日历，看看房租、生活费和这场演出是否照常。" } : event;
 }
@@ -234,11 +298,11 @@ const lunchCalendar = Object.freeze({
   build: (input, picks) => y01(input, picks, true).map(coatReminder),
 });
 const versions = new Map([
-  [1, versionOne],
+  [1, Object.freeze({ ...versionOne, ...consumerPractice })],
   [2, Object.freeze({ Y01: revisedCoat })],
   [3, Object.freeze({ Y01: lunchCalendar })],
 ]);
-const latest = Object.freeze({ ...versionOne, Y01: lunchCalendar });
+const latest = Object.freeze({ ...versionOne, Y01: lunchCalendar, ...consumerPractice });
 
 export function scenario(cardId, version) {
   const catalog = version === undefined ? latest : versions.get(version);

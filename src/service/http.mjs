@@ -11,6 +11,7 @@ const defaultAssets = {
   "/": "./demo/index.html", "/demo.css": "./demo/demo.css", "/app.mjs": "./demo/app.mjs",
   "/visuals.css": "./demo/visuals.css", "/visuals.mjs": "./demo/visuals.mjs",
   "/story.css": "./demo/story.css", "/story-content.mjs": "./demo/story-content.mjs", "/sounds.mjs": "./demo/sounds.mjs",
+  "/trap-lessons.mjs": "./demo/trap-lessons.mjs",
   "/game.mjs": "./game.mjs", "/scenarios.mjs": "./scenarios.mjs", "/game-save.mjs": "./game-save.mjs",
   "/simulation-worker.mjs": "./demo/simulation-worker.mjs",
   "/finance": "./workbench/index.html", "/finance.css": "./workbench/finance.css", "/finance.mjs": "./workbench/finance.mjs",

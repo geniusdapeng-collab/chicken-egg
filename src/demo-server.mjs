@@ -13,6 +13,7 @@ const assets = new Map([
   ["/visuals.mjs", ["./demo/visuals.mjs", "text/javascript"]],
   ["/story.css", ["./demo/story.css", "text/css"]],
   ["/story-content.mjs", ["./demo/story-content.mjs", "text/javascript"]],
+  ["/trap-lessons.mjs", ["./demo/trap-lessons.mjs", "text/javascript"]],
   ["/sounds.mjs", ["./demo/sounds.mjs", "text/javascript"]],
   ["/app.mjs", ["./demo/app.mjs", "text/javascript"]],
   ["/game.mjs", ["./game.mjs", "text/javascript"]],
