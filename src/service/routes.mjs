@@ -1,0 +1,372 @@
+import { createHash, randomUUID } from "node:crypto";
+import { check, businessDate, requiredText, ServiceError, localDay } from "./error.mjs";
+import { readBody } from "./http.mjs";
+import { statementPreview } from "./intake.mjs";
+import { registerGameRoutes, validateGameBridge } from "./game-routes.mjs";
+import { validateSave } from "../game-save.mjs";
+
+const id = "[A-Za-z0-9_-]{1,120}";
+const resource = (name) => `(?<${name}>${id})`;
+const dateOptions = ({ searchParams: params }) => {
+  const scopes = params.getAll("accountId");
+  return {
+    ...(scopes.length ? { accountIds: scopes } : {}),
+    ...(params.has("from") ? { from: params.get("from") } : {}),
+    ...(params.has("to") ? { to: params.get("to") } : {}),
+    ...(params.has("cursor") ? { cursor: params.get("cursor") } : {}),
+  };
+};
+
+function normalizedDraft(fields) {
+  if (["interest", "dividend"].includes(fields.kind)) {
+    return { ...fields, kind: "yield", yieldComponent: fields.kind };
+  }
+  return fields;
+}
+
+function requireWorkspace(finance, actor) {
+  try {
+    return finance.dashboard(actor, {});
+  } catch (error) {
+    if (![401, 403, 404].includes(error.status)) throw error;
+    return { accounts: [], plans: [], goals: [], balances: null, needsHousehold: true };
+  }
+}
+
+function tryBridgeId(input) {
+  check(typeof input === "string" && /^[\w:.-]{8,180}$/.test(input), 422, "missing_transfer_origin", "需要来自演练结算的事项标记");
+  return input;
+}
+
+export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, sure, clock = () => new Date(), commerce = [] }) {
+  const routes = [];
+  const route = (method, path, run, { status, public: open } = {}) =>
+    routes.push({ method, path: new RegExp(`^${path}$`), run, status, public: open });
+  const guardSure = () => {
+    check(sure, 503, "sure_not_available", "本机模式尚未配置 Sure");
+    return sure;
+  };
+  const limits = new Map();
+  function authLimit(request) {
+    const ip = request.socket.remoteAddress ?? "local";
+    const point = clock().valueOf();
+    const now = Math.floor(point / 600_000);
+    for (const [key, entry] of limits) if (entry.window < now) limits.delete(key);
+    const count = limits.get(ip)?.count ?? 0;
+    check(count < 25, 429, "auth_throttle", "请求过多，请稍后再试");
+    if (limits.size < 2_000 || limits.has(ip)) limits.set(ip, { window: now, count: count + 1 });
+    else throw new ServiceError(429, "auth_throttle", "请求过多，请稍后再试");
+  }
+
+  route("GET", "/healthz", () => ({ status: "ok" }), { public: true });
+  route("GET", "/v1/auth/session", ({ user }) => ({ user }));
+  route("POST", "/v1/auth/register", async ({ request, data, response }) => {
+    authLimit(request);
+    const value = await identity.register(await data());
+    response.setHeader("Set-Cookie", value.cookie);
+    return { user: value.user };
+  }, { status: 201, public: true });
+  route("POST", "/v1/auth/login", async ({ request, response, data }) => {
+    authLimit(request);
+    const value = await identity.login(await data());
+    response.setHeader("Set-Cookie", value.cookie);
+    return { user: value.user };
+  }, { public: true });
+  route("POST", "/v1/auth/logout", ({ token, response }) => {
+    response.setHeader("Set-Cookie", identity.logout(token));
+    return { signedOut: true };
+  }, { public: true });
+
+  route("GET", "/v1/home", ({ actor }) => ({ world: "real", ...requireWorkspace(finance, actor) }));
+  route("POST", "/v1/households", async ({ user, data }) => {
+    const body = await data();
+    return finance.bootstrap({ userId: user.id, name: user.name,
+      householdName: requiredText(body.householdName, "家庭账本名", 60) });
+  }, { status: 201 });
+  route("GET", "/v1/balances", ({ actor, url }) => finance.getBalances(actor, { ...dateOptions(url), on: url.searchParams.get("on") || undefined }));
+  route("POST", "/v1/accounts", async ({ actor, data, key }) => {
+    const body = await data();
+    check(!body.source || ["self-reported", "statement"].includes(body.source), 422, "source_not_permitted", "请从专用连接验证外部账户");
+    check(!body.externalAccountId, 422, "external_account_forbidden", "请从专用连接验证外部账户编号");
+    return finance.createAccount(actor, { ...body, key: key() });
+  }, { status: 201 });
+  route("GET", "/v1/members", ({ actor }) => finance.listMembers(actor));
+  route("POST", "/v1/invitations", async ({ actor, data, key }) => {
+    const fields = await data();
+    const email = requiredText(fields.email, "受邀人邮箱", 254).toLowerCase();
+    check(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), 422, "invalid_email", "请输入受邀人邮箱");
+    return store.once(actor, "invitation:" + key(), { email, expiresAt: fields.expiresAt }, () => {
+      const invitation = finance.createInvitation(actor, { expiresAt: fields.expiresAt });
+      store.put("invitation-targets", "targets", createHash("sha256").update(invitation.token).digest("hex"),
+        { id: invitation.id, email, expiresAt: invitation.expiresAt });
+      return invitation;
+    });
+  }, { status: 201 });
+  function inviteClaim(user, input) {
+    const token = requiredText(input.token ?? input.code, "邀请口令", 120);
+    const record = store.get("invitation-targets", "targets", createHash("sha256").update(token).digest("hex"));
+    check(record?.email === user.email && new Date(record.expiresAt) > clock(), 404,
+      "invitation_not_found", "当前登录邮箱没有这项有效邀请");
+    return token;
+  }
+  route("POST", "/v1/invitations/inspect", async ({ user, data }) => {
+    const token = inviteClaim(user, await data());
+    return finance.getInvitation(user.id, { token });
+  });
+  route("POST", "/v1/invitations/accept", async ({ user, data }) => {
+    const token = inviteClaim(user, await data());
+    return finance.acceptInvitation(user.id, { token, name: user.name });
+  }, { status: 201 });
+  route("GET", "/v1/account-grants", ({ actor }) => finance.listGrants(actor, {}));
+  route("PUT", "/v1/account-grants", async ({ actor, data, key }) => finance.grantAccount(actor, { ...await data(), key: key() }));
+  route("DELETE", "/v1/account-grants", async ({ actor, data, key }) => finance.revokeAccount(actor, { ...await data(), key: key() }));
+
+  route("GET", "/v1/drafts", ({ actor, url }) => finance.listDrafts(actor, dateOptions(url)));
+  route("GET", `/v1/drafts/${resource("id")}`, ({ actor, params }) => finance.getDraft(actor, { draftId: params.id }));
+  route("POST", "/v1/drafts", async ({ actor, data, key }) => {
+    const fields = normalizedDraft(await data());
+    return finance.createDraft(actor, { ...fields, key: key() });
+  }, { status: 201 });
+  route("PATCH", `/v1/drafts/${resource("id")}`, async ({ actor, data, key, params }) => {
+    const fields = await data();
+    return finance.updateDraft(actor, { ...fields, changes: normalizedDraft(fields.changes ?? {}), draftId: params.id, key: key() });
+  });
+  route("POST", `/v1/drafts/${resource("id")}/confirm`, async ({ actor, data, key, params }) => {
+    const input = { ...await data(), draftId: params.id, key: key() };
+    check(Number.isSafeInteger(input.version) && input.version >= 1 && /^[a-f0-9]{64}$/.test(input.confirmDigest ?? ""),
+      422, "confirmation_required", "须核对并提交该草稿的版本与确认摘要");
+    const prepared = finance.prepareConfirmation(actor, input);
+    if (prepared.account.source === "sure") {
+      const receipt = await guardSure().writeConfirmed(actor, { ...prepared.fields, id: prepared.draftId,
+        sourceKey: prepared.sourceKey,
+      });
+      return { ...finance.confirmDraft(actor, { ...input, remoteReceipt: receipt }), upstreamReceipt: receipt.id };
+    }
+    return finance.confirmDraft(actor, input);
+  });
+  route("GET", "/v1/transactions", ({ actor, url }) => finance.listTransactions(actor, dateOptions(url)));
+  route("GET", `/v1/transactions/${resource("id")}`, ({ actor, params }) => finance.getTransaction(actor, { transactionId: params.id }));
+  route("POST", "/v1/intakes", async ({ actor, data, key }) => {
+    const { text, type, format, accountId } = await data();
+    if (type !== "statement") return assistant.interpret(text);
+    const runKey = key();
+    const preview = statementPreview(text, format);
+    const id = store.once(actor, "statement:" + runKey, { format, accountId, fingerprint: preview.fingerprint }, () => {
+      const row = { id: randomUUID(), createdAt: clock().toISOString(), accountId, ...preview };
+      store.put("statements", actor, row.id, row);
+      return row.id;
+    });
+    const row = store.get("statements", actor, id);
+    check(row, 404, "statement_removed", "原账单预览已清除");
+    return row;
+  }, { status: 201 });
+  route("POST", `/v1/intakes/${resource("id")}/drafts`, async ({ actor, data, params, key }) => {
+    const input = await data();
+    const rkey = key();
+    const item = store.get("statements", actor, params.id);
+    check(item, 404, "statement_not_found", "找不到当前人的入账预览");
+    check(Array.isArray(input.ids) && input.ids.length > 0 && input.ids.length <= 100,
+      422, "choose_statement_rows", "每次请选择 1–100 行可核对记录");
+    const rowIds = [...new Set(input.ids)];
+    const requested = rowIds.map((rowId) => item.rows.find(({ id: current }) => current === rowId));
+    check(requested.every((row) => row?.state === "ready"), 422, "row_not_ready", "有记录待更正、疑似重复或已排除");
+    const accountId = input.accountId ?? item.accountId;
+    return { drafts: requested.map((row) => {
+      try {
+        const fields = normalizedDraft({ accountId, kind: row.kind, amountMinor: row.amountMinor, date: row.date,
+          description: row.description, sourceKey: row.sourceKey, reference: `账单第 ${row.line} 行`, artifactId: item.id });
+        return { line: row.line, draft: finance.createDraft(actor, { ...fields, key: rkey + ":" + row.id }) };
+      } catch (error) {
+        return { line: row.line, error: error.code ?? "draft_failed", message: error.status ? error.message : "请保留原编号后重试" };
+      }
+    }) };
+  }, { status: 201 });
+  route("POST", "/v1/intakes/media", async ({ actor, request, key }) =>
+    assistant.recognize(actor, await readBody(request, 14_100_000), key()), { status: 201 });
+
+  route("GET", "/v1/plans", ({ actor, url }) => finance.listPlans(actor, dateOptions(url)));
+  route("GET", `/v1/plans/${resource("id")}`, ({ actor, params }) => finance.getPlan(actor, { planId: params.id }));
+  route("POST", "/v1/plans", async ({ actor, data, key }) => finance.createPlan(actor, { ...await data(), key: key() }), { status: 201 });
+  route("PATCH", `/v1/plans/${resource("id")}`, async ({ actor, data, key, params }) =>
+    finance.updatePlan(actor, { ...await data(), planId: params.id, key: key() }));
+  route("POST", `/v1/plans/${resource("id")}/reviews`, async ({ actor, data, key, params }) =>
+    finance.reviewPlan(actor, { ...await data(), planId: params.id, key: key() }), { status: 201 });
+  route("POST", "/v1/scenarios", async ({ actor, data }) => finance.forecast(actor, await data()));
+  route("POST", "/v1/decision-cards", async ({ actor, data, key }) => decisions.consider(actor, await data(), key()), { status: 201 });
+  route("GET", `/v1/decision-cards/${resource("id")}`, ({ actor, params }) => decisions.get(actor, params.id));
+  route("POST", `/v1/decision-cards/${resource("id")}/choice`, async ({ actor, data, params, key }) =>
+    decisions.choose(actor, params.id, await data(), key()));
+  route("PUT", "/v1/progress/title", async ({ actor, data }) => finance.setTitle(actor, await data()));
+  route("POST", "/v1/teams", async ({ actor, data, key }) => finance.createTeam(actor, { ...await data(), key: key() }), { status: 201 });
+  route("POST", `/v1/teams/${resource("id")}/invites`, ({ actor, params }) => finance.createTeamInvite(actor, { teamId: params.id }), { status: 201 });
+  route("PUT", `/v1/teams/${resource("id")}/participation`, async ({ actor, data, params }) =>
+    finance.joinTeam(actor, { ...await data(), teamId: params.id }));
+  route("DELETE", `/v1/teams/${resource("id")}/participation`, ({ actor, params }) => finance.leaveTeam(actor, { teamId: params.id }));
+  route("GET", `/v1/teams/${resource("id")}/weekly`, ({ actor, params, url }) =>
+    finance.getTeamWeekly(actor, { teamId: params.id, weekOf: url.searchParams.get("weekOf") || undefined }));
+
+  route("POST", "/v1/bridge-previews", async ({ actor, data, key }) => {
+    const input = await data();
+    const sourceKey = tryBridgeId(input.sourceKey);
+    validateGameBridge({ store, finance, actor, sourceKey });
+    const preview = finance.createBridgePreview(actor, {
+      transferIntentId: sourceKey, item: requiredText(input.title, "计划事项"),
+      amountMinor: input.amountMinor, dueOn: businessDate(input.dueDate ?? localDay(clock())),
+      accountId: input.accountId, source: "simulation", key: key(),
+    });
+    store.put("bridge-origins", actor, preview.id, { id: preview.id, sourceKey });
+    return preview;
+  }, { status: 201 });
+  route("POST", `/v1/bridge-previews/${resource("id")}/confirm`, async ({ actor, data, params, key }) => {
+    const fields = await data();
+    const origin = store.get("bridge-origins", actor, params.id);
+    check(origin, 404, "bridge_origin_missing", "无法核对原演练预览，请重新带回");
+    validateGameBridge({ store, finance, actor, sourceKey: origin.sourceKey });
+    check(Number.isSafeInteger(fields.version) && Number.isSafeInteger(fields.realSnapshotVersion) &&
+      /^[a-f0-9]{64}$/.test(fields.confirmDigest ?? ""), 422, "preview_confirmation_required", "请先阅读最新的预览页");
+    return finance.confirmBridgePreview(actor, { ...fields, previewId: params.id, key: key() });
+  }, { status: 201 });
+
+  route("GET", "/v1/goals", ({ actor }) => finance.listGoals(actor, {}));
+  route("POST", "/v1/goals", async ({ actor, data, key }) => finance.createGoal(actor, { ...await data(), key: key() }), { status: 201 });
+  route("GET", `/v1/goals/${resource("id")}`, ({ actor, params }) => finance.getGoal(actor, { goalId: params.id }));
+  route("POST", `/v1/goals/${resource("id")}/allocations`, async ({ actor, data, params, key }) =>
+    finance.allocateGoal(actor, { ...await data(), goalId: params.id, key: key() }), { status: 201 });
+  route("POST", `/v1/goals/${resource("id")}/allocation-movements`, async ({ actor, data, params, key }) =>
+    finance.moveAllocation(actor, { ...await data(), goalId: params.id, key: key() }), { status: 201 });
+  route("GET", "/v1/goal-shares", ({ actor }) => finance.listGoalShares(actor));
+  route("POST", `/v1/goals/${resource("id")}/shares`, async ({ actor, data, params, key }) =>
+    finance.offerGoalShare(actor, { ...await data(), goalId: params.id, key: key() }), { status: 201 });
+  route("POST", `/v1/goal-shares/${resource("id")}/accept`, async ({ actor, data, params, key }) =>
+    finance.acceptGoalShare(actor, { ...await data(), shareId: params.id, key: key() }));
+  route("POST", `/v1/goal-shares/${resource("id")}/revoke`, async ({ actor, data, params, key }) =>
+    finance.revokeGoalShare(actor, { ...await data(), shareId: params.id, key: key() }));
+  route("GET", `/v1/goals/${resource("id")}/eggs`, ({ actor, url, params }) => finance.listEggs(actor, { ...dateOptions(url), goalId: params.id }));
+  route("POST", `/v1/eggs/${resource("id")}/collect`, async ({ actor, data, params, key }) =>
+    finance.collectEgg(actor, { ...await data(), eggId: params.id, key: key() }));
+  route("GET", "/v1/eggs", ({ actor, url }) => finance.listEggs(actor, dateOptions(url)));
+  route("POST", `/v1/eggs/${resource("id")}/hatches`, async ({ actor, data, params, key }) =>
+    finance.hatchEgg(actor, { ...await data(), eggId: params.id, key: key() }), { status: 201 });
+  route("GET", "/v1/portfolio/returns", ({ actor, url }) => finance.getReturns(actor, {
+    ...dateOptions(url), accountId: url.searchParams.get("accountId"),
+  }));
+  route("POST", "/v1/portfolio/valuations", async ({ actor, data, key }) =>
+    finance.recordValuation(actor, { ...await data(), key: key() }), { status: 201 });
+  route("GET", "/v1/portfolio/performance", ({ actor, url }) => finance.getPortfolioPerformance(actor, {
+    ...dateOptions(url), currency: url.searchParams.get("currency") || undefined, basis: url.searchParams.get("basis") || undefined,
+  }));
+  route("POST", "/v1/portfolio/flows", async ({ actor, data, key }) => finance.recordPortfolioFlow(actor,{...await data(), key:key()}), {status:201});
+  route("POST", "/v1/portfolio/fx", async ({ actor, data, key }) => finance.recordFxRate(actor,{...await data(), key:key()}), {status:201});
+  route("GET", "/v1/semesters/report", ({ actor, url }) => finance.getSemesterReport(actor, dateOptions(url)));
+  route("POST", "/v1/education/packages", async ({ actor, data, key }) => finance.createEducationPackage(actor,{...await data(), key:key()}), {status:201});
+  route("POST", `/v1/education/packages/${resource("id")}/attendance`, async ({ actor, data, key, params }) =>
+    finance.recordPackageAttendance(actor,{...await data(), packageId:params.id, key:key()}), {status:201});
+  route("GET", "/v1/progress", ({ actor }) => finance.listRewards(actor));
+
+  route("GET", "/v1/assistant/preferences", ({ actor }) => ({ ...assistant.info(), ...assistant.preferences(actor) }));
+  route("PUT", "/v1/assistant/preferences", async ({ actor, data }) => assistant.update(actor, await data()));
+  route("GET", "/v1/memories", ({ actor }) => ({ items: assistant.memory(actor) }));
+  route("POST", "/v1/memories", async ({ actor, data, key }) => assistant.remember(actor, await data(), key()), { status: 201 });
+  route("DELETE", `/v1/memories/${resource("id")}`, ({ actor, params }) => assistant.forget(actor, params.id));
+  const currentConversation = (actor, row) => ({ ...row, turns: row.turns.map((turn) => ({
+    ...turn, result: turn.result.intent !== "read" ? turn.result : { intent: "read", facts: finance.getBalances(actor, {}) },
+  })) });
+  route("POST", "/v1/conversations", ({ actor, key }) => store.once(actor, "new-conversation:" + key(), {}, () => {
+    const conversation = { id: randomUUID(), version: 0, turns: [] };
+    return store.put("conversations", actor, conversation.id, conversation);
+  }), { status: 201 });
+  route("GET", `/v1/conversations/${resource("id")}/turns`, ({ actor, params }) => {
+    const row = store.get("conversations", actor, params.id);
+    check(row, 404, "conversation_missing", "无法读取当前人的对话");
+    return currentConversation(actor, row);
+  });
+  route("POST", `/v1/conversations/${resource("id")}/turns`, async ({ actor, params, data, key }) => {
+    const { text, world, expectedVersion } = await data();
+    check(world === "real", 409, "world_mismatch", "请先切到真实工作台");
+    store.once(actor, "conversation:" + params.id + ":" + key(), { text, expectedVersion }, () => {
+      const row = store.get("conversations", actor, params.id);
+      check(row, 404, "conversation_missing", "无法读取当前人的对话");
+      check(row.version === expectedVersion, 409, "stale_conversation", "对话已更新，请查看最近一轮");
+      const interpreted = assistant.interpret(text);
+      const turn = { id: randomUUID(), raw: requiredText(text, "对话", 2_000), result: interpreted };
+      row.version += 1;
+      row.turns = [...row.turns.slice(-49), turn];
+      store.put("conversations", actor, row.id, row);
+      return { conversationId: row.id, turnId: turn.id };
+    });
+    const row = store.get("conversations", actor, params.id);
+    check(row, 404, "conversation_missing", "无法读取已清除会话");
+    return currentConversation(actor, row);
+  }, { status: 201 });
+
+  route("POST", "/v1/mandates", async ({ actor, data, key }) => mandates.create(actor, await data(), key()), { status: 201 });
+  route("GET", "/v1/mandates", ({ actor }) => ({ mandates: mandates.list(actor) }));
+  route("GET", `/v1/mandates/${resource("id")}`, ({ actor, params }) => mandates.get(actor, params.id));
+  route("PATCH", `/v1/mandates/${resource("id")}`, async ({ actor, data, params }) => mandates.update(actor, params.id, await data()));
+  route("DELETE", `/v1/mandates/${resource("id")}`, async ({ actor, data, params }) => mandates.revoke(actor, params.id, await data()));
+  route("GET", "/v1/inbox", ({ actor }) => ({ items: mandates.inbox(actor) }));
+  const notificationId = "(?<id>[A-Za-z0-9:_-]{1,260})";
+  route("GET", `/v1/notifications/${notificationId}`, ({ actor, params }) => mandates.details(actor, params.id));
+  route("POST", `/v1/notifications/${notificationId}/actions`, async ({ actor, params, data }) => {
+    const { action } = await data();
+    return mandates.acknowledge(actor, params.id, action);
+  });
+  route("POST", "/v1/reports", async ({ actor, data }) => mandates.report(actor, await data()));
+  route("POST", "/v1/exports", async ({ actor, data }) => finance.exportFinance(actor, await data()));
+  route("POST", "/v1/privacy/erasure-requests", async ({ actor, data, key }) => {
+    const { scope } = await data();
+    check(["simulation", "memories", "conversations", "statements"].includes(scope),
+      422, "unsupported_erasure_scope", "请选择产品支持的本人与演练资料");
+    const namespaces = {
+      simulation: ["simulation-saves", "game-runs", "game-snapshots", "adopted-game-runs", "bridge-origins"],
+      memories: ["memory"], conversations: ["conversations"], statements: ["statements"],
+    };
+    const idempotency = {
+      simulation: ["game-run:", "game-choice:", "game-branch:", "game-snapshot:"],
+      memories: ["memory:"], conversations: ["conversation:", "new-conversation:"], statements: ["statement:"],
+    };
+    return store.once(actor, "erasure:" + key(), { scope }, () => {
+      let removed = 0;
+      for (const namespace of namespaces[scope]) removed += store.clear(namespace, actor);
+      for (const prefix of idempotency[scope]) store.removePrefix("requests", actor, prefix);
+      return { id: randomUUID(), removed, scope, state: "complete", retention: "已确认财务记录与其审计编号按账本规则保留" };
+    });
+  }, { status: 201 });
+
+  route("GET", "/v1/connections/sure", ({ actor }) => sure?.status(actor) ?? { available: false, connected: false, writeEnabled: false });
+  route("POST", "/v1/connections/sure", async ({ actor, data }) => guardSure().connect(actor, await data()));
+  route("DELETE", "/v1/connections/sure", ({ actor }) => guardSure().disconnect(actor));
+  route("GET", "/v1/connections/sure/accounts", ({ actor }) => guardSure().accounts(actor));
+  route("POST", "/v1/connections/sure/accounts", async ({ actor, data, key }) => {
+    const input = await data();
+    const fields = { sureAccountId: requiredText(input.sureAccountId, "Sure 账户编号", 110) };
+    const choices = await guardSure().accounts(actor);
+    const selected = choices.find(({ id: itemId }) => itemId === fields.sureAccountId);
+    check(selected, 404, "sure_account_missing", "当前 Sure 凭证看不到该账户");
+    const account = finance.createAccount(actor, {
+      name: selected.name, openingMinor: selected.cashMinor, asOf: selected.asOf?.slice(0, 10) || localDay(clock()),
+      source: "sure", externalAccountId: selected.id, kind: "cash", key: key(),
+    });
+    await guardSure().bindAccount(actor, { localAccountId: account.id, sureAccountId: selected.id });
+    return account;
+  }, { status: 201 });
+
+  route("GET", `/v1/simulation-saves/${resource("id")}`, ({ actor, params }) =>
+    store.get("simulation-saves", actor, params.id) ?? { version: 0, save: null });
+  route("PUT", `/v1/simulation-saves/${resource("id")}`, async ({ actor, params, data }) => {
+    const { expectedVersion, save } = await data();
+    try { validateSave(save); } catch (error) {
+      if (!(error instanceof RangeError || error instanceof TypeError)) throw error;
+      throw new ServiceError(422, "unsupported_game_save", "只能同步由平行世界产生的有效存档");
+    }
+    return store.transaction(() => {
+      const old = store.get("simulation-saves", actor, params.id);
+      check(Number.isSafeInteger(expectedVersion) && expectedVersion === (old?.version ?? 0),
+        409, "newer_save", "另一台设备有更新的存档");
+      check(old || store.list("simulation-saves", actor).length < 8, 422, "save_limit", "云端存档已达上限");
+      return store.put("simulation-saves", actor, params.id, { id: params.id, version: expectedVersion + 1, save });
+    });
+  });
+  registerGameRoutes({ route, resource, store, check, finance, clock });
+  return [...routes, ...commerce];
+}

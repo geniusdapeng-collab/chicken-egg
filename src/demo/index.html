@@ -3,22 +3,28 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>小鸡下蛋｜平行世界试玩</title>
+    <meta name="theme-color" content="#f5f2e4">
+    <title>小鸡下蛋｜平行世界</title>
     <link rel="stylesheet" href="/demo.css">
     <script type="module" src="/app.mjs"></script>
   </head>
   <body>
     <header class="top-bar">
-      <span class="brand">小鸡下蛋</span>
+      <a class="brand" href="/" aria-label="小鸡下蛋，回到演练首页">小鸡下蛋</a>
       <span class="world">平行世界</span>
+      <a class="quiet-link" href="/finance">真实工作台</a>
+      <a class="care-link" href="/finance#care">照护优先</a>
     </header>
-    <main id="game">
+    <main id="game" aria-busy="true">
       <section class="panel">
         <h1>同一个发薪日，再过一次</h1>
-        <p>换一个决定，看看月底会剩下多少。</p>
-        <div id="routes" class="routes"></div>
-        <noscript>请开启 JavaScript 后试玩。</noscript>
+        <p>正在打开演练存档。</p>
+        <noscript>请开启 JavaScript 后试玩。你仍然可以使用上方的真实工作台入口。</noscript>
       </section>
     </main>
+    <footer class="site-footer">
+      <span>试错可以重来，真账按凭证核对。</span>
+      <span id="save-status" role="status" aria-live="polite"></span>
+    </footer>
   </body>
 </html>
