@@ -101,8 +101,8 @@ export function validateSave(value) {
   return value;
 }
 
-export function selectedRun(save) {
-  const group = save.runs.find((trial) => trial.id === save.activeId);
+export function selectedRun(save, runId = save.activeId) {
+  const group = save.runs.find((trial) => trial.id === runId);
   if (!group) return null;
   const active = group.branches.find((branch) => branch.id === group.active);
   return { group, active, run: restoreRun(active.run) };
@@ -177,22 +177,22 @@ export function openEvidence(save, kind, baseBranchId) {
     ? stamp(updated, "four") : updated;
 }
 
-export function allocationAvailable(save, practice = false) {
+export function allocationAvailable(save, practice = false, runId = save.activeId) {
   if (practice) {
     return 6000 - save.allocations.filter(({ runId }) => runId === null).reduce((sum, entry) => sum + entry.minor, 0);
   }
-  const context = selectedRun(save);
+  const context = selectedRun(save, runId);
   if (!context || context.run.status !== "settled") return 0;
   const { active, run } = context;
   return run.balanceMinor - save.allocations.filter(({ branchId }) => branchId === active.id).reduce((sum, entry) => sum + entry.minor, 0);
 }
 
-export function allocateSimulation(save, minor, practice = false) {
-  const available = allocationAvailable(save, practice);
+export function allocateSimulation(save, minor, practice = false, runId = save.activeId) {
+  const available = allocationAvailable(save, practice, runId);
   if (!isMinor(minor) || minor > available) {
     throw new RangeError("留给小鸡的金额必须在可分配的 " + amount(available) + " 内");
   }
-  const context = selectedRun(save);
+  const context = selectedRun(save, runId);
   const entry = { id: id(), runId: practice ? null : context.group.id, branchId: practice ? null : context.active.id, minor };
   return update(save, { allocations: [...save.allocations, entry] });
 }

@@ -3,7 +3,16 @@ const option = (id, label, costMinor = 0, more = {}) => ({ id, label, costMinor,
 const choice = (id, day, label, options, more = {}) => ({ id, day, label, options, ...more });
 const money = (id, day, label, deltaMinor, more = {}) => ({ id, day, label, deltaMinor, ...more });
 
-function y01(input, picked) {
+const lunchPrice = yuan(20);
+const lunchDays = Object.freeze([7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+
+export function lunchPlanChoice(plan, selection) {
+  if (!plan || typeof selection !== "string" || !/^lunch-[01]{15}$/.test(selection)) return null;
+  const days = plan.days.filter((_, index) => selection[index + 6] === "1");
+  return option(selection, `按日子安排 ${days.length} 次加点`, 0, { days });
+}
+
+function y01(input, picked, planLunch = false) {
   const payDay = input.payday ?? 1;
   const events = [
     money("payday", payDay, "工资到账", input.incomeMinor, { unknown: input.incomeMinor === null }),
@@ -11,7 +20,8 @@ function y01(input, picked) {
     choice("meals", 7, "午餐要加点几次？", [
       option("usual", "保持习惯，升级 15 次", yuan(300)),
       option("six", "只选最想吃的 6 次", yuan(120)),
-    ], { help: "这是本月习惯。重生可重新选次数。" }),
+    ], { help: "这是本月习惯。重生可重新选次数。",
+      ...(planLunch && { lunchPlan: { days: lunchDays, priceMinor: lunchPrice } }) }),
     money("transport", 14, "为吃饭和通勤留好钱", -yuan(1500), { required: true }),
     money("concert", 20, "保住这场演出", -yuan(480)),
     choice("shopping", 23, "购物券就差一点，凑单吗？", [
@@ -27,6 +37,10 @@ function y01(input, picked) {
     ], { temptation: true, battle: { prompt: "节俭老丈人：愿望和演出都要留，你更想调整哪一项？",
       evidence: "本轮房租 2,400 元，演出 480 元，外套报价 900 元。重生可改之前发生的支出。" } }),
   ];
+  const planned = planLunch && lunchPlanChoice({ days: lunchDays }, picked.meals);
+  if (planned) {
+    for (const day of planned.days) events.push(money(`lunch-${day}`, day, "今天为午餐加点", -lunchPrice));
+  }
   if (picked.coat === "cool") {
     events.push(choice("coat-next-day", 31, "过了 24 小时，你还是需要外套吗？", [
       option("buy", "确认仍要，按 900 元的演练报价买", yuan(900)),
@@ -206,19 +220,25 @@ const versionOne = Object.freeze({
     { variant: "missing-fees", variantLabel: "另一个情景：月结明细缺失" }),
 });
 
+function coatReminder(event) {
+  return event.id === "coat" ? { ...event, help: "决定前可以打开日历，看看房租、生活费和这场演出是否照常。" } : event;
+}
 const revisedCoat = Object.freeze({
   ...versionOne.Y01,
   version: 2,
-  build(input, picks) {
-    return y01(input, picks).map((event) => event.id === "coat" ?
-      { ...event, help: "决定前可以打开日历，看看房租、生活费和这场演出是否照常。" } : event);
-  },
+  build: (input, picks) => y01(input, picks).map(coatReminder),
+});
+const lunchCalendar = Object.freeze({
+  ...revisedCoat,
+  version: 3,
+  build: (input, picks) => y01(input, picks, true).map(coatReminder),
 });
 const versions = new Map([
   [1, versionOne],
   [2, Object.freeze({ Y01: revisedCoat })],
+  [3, Object.freeze({ Y01: lunchCalendar })],
 ]);
-const latest = Object.freeze({ ...versionOne, Y01: revisedCoat });
+const latest = Object.freeze({ ...versionOne, Y01: lunchCalendar });
 
 export function scenario(cardId, version) {
   const catalog = version === undefined ? latest : versions.get(version);

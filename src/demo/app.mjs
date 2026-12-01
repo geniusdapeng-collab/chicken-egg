@@ -1,4 +1,7 @@
 import { amount, cards, compareRuns, parseAmount, restoreRun, simulationBridge } from "/game.mjs";
+import { character, gameScene, storyMotion, storyStop } from "/visuals.mjs";
+import { cardStories, chapters } from "/story-content.mjs";
+import { playSound, stopSound } from "/sounds.mjs";
 import {
   SAVE_KEY, STAMPS, addRun, allocateSimulation, allocationAvailable, branchRun, chooseInSave,
   mergeSaves, newSave, openEvidence, selectBranch, selectRun, selectedRun, setRoles, validateSave,
@@ -10,6 +13,10 @@ const pilotPanel = document.querySelector("#pilot-observation");
 const pilotToggle = document.querySelector("#pilot-toggle");
 const pilotLink = document.querySelector("#pilot-link");
 const pilotStatus = document.querySelector("#pilot-status");
+const motionToggle = document.querySelector("#motion-toggle");
+const motionKey = "chicken-egg.reduce-motion";
+const soundToggle = document.querySelector("#sound-toggle");
+const soundKey = "chicken-egg.game-sound";
 const bridgeKey = "chicken-egg.bridge.v1";
 const cloudResumeKey = "chicken-egg.simulation-reference.v1";
 const pilotDeviceKey = "chicken-egg.pilot-device.v1";
@@ -22,10 +29,75 @@ let storageAvailable = true;
 let storageWarning = "";
 let save = newSave();
 let screen = "home";
+let sceneMotion;
+let turnResult;
+let reduction = false;
+let soundEnabled = false;
 let pilotAvailable = false;
 let pilotAccountConsent = false;
 let pilotBusy = false;
 let pilotEvents = Promise.resolve();
+
+function updateMotionControl() {
+  if (reduction) document.documentElement.dataset.reduceMotion = "1";
+  else delete document.documentElement.dataset.reduceMotion;
+  motionToggle.setAttribute("aria-pressed", String(reduction));
+}
+
+function readMotionPreference() {
+  try { reduction = localStorage.getItem(motionKey) === "1"; }
+  catch {
+    // Retain the preference chosen in this page when storage is unavailable.
+  }
+  updateMotionControl();
+}
+
+motionToggle.addEventListener("click", () => {
+  reduction = !reduction;
+  updateMotionControl();
+  try {
+    if (reduction) localStorage.setItem(motionKey, "1");
+    else localStorage.removeItem(motionKey);
+  } catch {
+    notification("动效设置已在本页生效。浏览器暂时无法保存该设置。", true);
+  }
+});
+
+function readSoundPreference() {
+  try { setSoundPreference(localStorage.getItem(soundKey) === "1"); }
+  catch { setSoundPreference(false); }
+}
+
+function setSoundPreference(enabled) {
+  soundEnabled = enabled;
+  soundToggle.setAttribute("aria-pressed", String(enabled));
+  if (!enabled) stopSound();
+}
+
+function isCareStory() {
+  return screen === "play" && selectedRun(save)?.run.cardId === "F03" ||
+    screen === "cloud" && cloud?.run?.cardId === "F03";
+}
+
+function soundForScene(effect) {
+  if (isCareStory()) { stopSound(); return; }
+  if (effect && soundEnabled) void playSound(["rewind", "hatch"].includes(effect) ? effect : "step");
+}
+
+soundToggle.addEventListener("click", () => {
+  setSoundPreference(!soundEnabled);
+  try {
+    if (soundEnabled) localStorage.setItem(soundKey, "1");
+    else localStorage.removeItem(soundKey);
+  } catch {
+    notification("音效设置已在本页生效。浏览器暂时无法保存该设置。", true);
+  }
+  if (soundEnabled && !isCareStory()) {
+    void playSound("step").then((played) => {
+      if (!played && soundEnabled && !isCareStory()) notification("浏览器暂时无法播放音效。", true);
+    });
+  }
+});
 
 function readLocal() {
   const raw = localStorage.getItem(SAVE_KEY);
@@ -129,16 +201,37 @@ function commit(next) {
   save = next;
 }
 
-function perform(make, target = screen) {
+function perform(make, target = screen, onError = (error) => notification(error.message, true)) {
   try {
     const previous = save;
     const next = make();
     commit(next);
+    if (next === save && previous !== next) {
+      if (target === "play") {
+        const old = selectedRun(previous);
+        const current = selectedRun(next);
+        if (current && old?.active !== current.active) {
+          const sameRun = old?.group.id === current.group.id;
+          if (!sameRun && !previous.runs.some(({ id }) => id === current.group.id)) {
+            sceneMotion = storyMotion(null, current.run);
+          } else if (sameRun && old.active.id === current.active.id && old.run.nextChoice) {
+            sceneMotion = storyMotion(old.run, current.run);
+            turnResult = choiceOutcome(old.run, current.run);
+          } else if (sameRun && !old.group.branches.some(({ id }) => id === current.active.id)) {
+            sceneMotion = storyMotion(old.run, current.run, true);
+          }
+        }
+      } else if (target === "coop" && next.allocations.length > previous.allocations.length) {
+        sceneMotion = { effect: "feed", practice: next.allocations.at(-1).runId === null };
+      }
+    }
     screen = target;
+    const effect = sceneMotion?.effect;
     render();
+    soundForScene(effect);
     if (next === save && previous !== next) observeLocalTransition(previous, next);
   } catch (error) {
-    notification(error.message, true);
+    onError(error);
   }
 }
 
@@ -149,9 +242,47 @@ function show(view) {
   }
   screen = view;
   render();
+  soundForScene();
 }
 
 const cardById = (cardId) => cards.find((card) => card.id === cardId);
+const wishes = [
+  { wish: "和家人去看海", goalMinor: 120000, icon: "海" },
+  { wish: "留一场喜欢的演出", goalMinor: 60000, icon: "乐" },
+  { wish: "全家去野餐", goalMinor: 40000, icon: "野" },
+];
+
+function findStoryRun(predicate) {
+  for (const group of [...save.runs].reverse()) {
+    const current = selectedRun(save, group.id);
+    if (predicate(current.run)) return current;
+  }
+  return null;
+}
+
+function openStoryRun(current) {
+  if (current.group.id === save.activeId) show("play");
+  else perform(() => selectRun(save, current.group.id), "play");
+}
+
+function startStoryCard(cardId, wish = wishes[0]) {
+  const setup = ["Y01", "F01"].includes(cardId) ? { wish: wish.wish, goalMinor: wish.goalMinor } : {};
+  perform(() => addRun(save, cardId, setup), "play");
+}
+
+function visitChapter(key) {
+  if (key === "three") return show("coop");
+  if (key === "four") {
+    const lesson = findStoryRun((run) => run.cardId === "L01");
+    return lesson ? openStoryRun(lesson) : startStoryCard("L01");
+  }
+  const finished = ["settled", "shortfall"];
+  const current = findStoryRun((run) => ["Y01", "F01", "Y02", "F02", "F04"].includes(run.cardId) &&
+    (key === "one" || finished.includes(run.status) && run.timeline.some(({ choiceId }) => choiceId)));
+  const ongoing = current ?? findStoryRun((run) => ["Y01", "F01", "Y02", "F02", "F04"].includes(run.cardId));
+  return ongoing ? openStoryRun(ongoing) : startStoryCard("Y01");
+}
+
 
 function libraryList(panel) {
   const groups = [
@@ -163,8 +294,8 @@ function libraryList(panel) {
     const routes = element("div", "", "routes");
     for (const id of ids) {
       const card = cardById(id);
-      const current = button(card.title, () => perform(() => addRun(save, card.id), "play"));
-      current.append(element("small", card.audience));
+      const current = button(card.title, () => startStoryCard(card.id));
+      current.append(element("small", cardStories[card.id].hook));
       routes.append(current);
     }
     panel.append(element("h2", label), routes);
@@ -356,10 +487,7 @@ async function upload(current) {
 
 function stampCards() {
   const list = element("ol", "", "stamps");
-  for (const [label, caption] of [
-    ["one", "看第一次的逐笔回放"], ["two", "只换一个选择重生并打开差异"], ["three", "喂模拟小鸡并查看来源"],
-    ["four", "对比一枚留在篮中、一枚孵回本金的练习"],
-  ]) {
+  for (const { key: label, promise: caption } of chapters) {
     const done = save.stamps.includes(label);
     const item = element("li", (done ? "✓ " + STAMPS[label] : caption), done ? "earned" : "");
     list.append(item);
@@ -368,27 +496,92 @@ function stampCards() {
   return list;
 }
 
+function launchStory() {
+  const wrap = element("div", "", "story-launch");
+  const fieldset = element("fieldset", "", "story-wishes");
+  fieldset.append(element("legend", "这局想保住什么？"));
+  const picks = element("div", "", "wish-options");
+  const remembered = findStoryRun((run) => ["Y01", "F01"].includes(run.cardId));
+  let chosen = wishes.find((wish) => wish.wish === remembered?.run.input.wish) ?? wishes[0];
+  for (const wish of wishes) {
+    const field = element("label", "", "wish-chip");
+    const input = element("input");
+    input.type = "radio";
+    input.name = "story-wish";
+    input.value = wish.wish;
+    input.checked = chosen === wish;
+    input.addEventListener("change", () => { if (input.checked) chosen = wish; });
+    const symbol = element("span", wish.icon, "wish-symbol");
+    symbol.setAttribute("aria-hidden", "true");
+    const copy = element("span", "", "wish-copy");
+    copy.append(element("strong", wish.wish), element("small", amount(wish.goalMinor)));
+    field.append(input, symbol, copy);
+    picks.append(field);
+  }
+  fieldset.append(picks);
+  const actions = element("div", "", "actions story-starts");
+  if (selectedRun(save)) actions.append(button("继续上一次演练", () => show("play"), "primary"));
+  actions.append(button("拿 6,000 元试玩", () => startStoryCard("Y01", chosen), selectedRun(save) ? "" : "primary"),
+    button("带娃过日子", () => startStoryCard("F01", chosen)), link("管我家的钱", "/finance", "quiet-link"));
+  wrap.append(fieldset, actions);
+  return wrap;
+}
+
+function chapterJourney() {
+  const section = element("section", "", "chapter-journey");
+  const progress = chapters.filter(({ key }) => save.stamps.includes(key)).length;
+  const recommended = chapters.find(({ key }) => !save.stamps.includes(key))?.key;
+  section.append(element("h2", "我的故事册"), element("p", `已收集 ${progress} / ${chapters.length} 枚故事印章`));
+  const grid = element("ol", "", "chapter-grid");
+  for (const [index, chapter] of chapters.entries()) {
+    const complete = save.stamps.includes(chapter.key);
+    const card = element("li", "", "chapter-card");
+    if (complete) card.dataset.complete = "1";
+    if (chapter.key === recommended) card.dataset.recommended = "1";
+    card.append(element("span", complete ? "已盖章" : `第 ${index + 1} 章`, "chapter-mark"),
+      element("h3", chapter.title, "chapter-title"), element("p", complete ? STAMPS[chapter.key] : chapter.promise),
+      button(chapter.action, () => visitChapter(chapter.key), "chapter-link"));
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
+}
+
+function earnEvidence(kind, branchId) {
+  const previous = save;
+  const next = openEvidence(previous, kind, branchId);
+  if (previous === next) return;
+  commit(next);
+  if (save !== next) return;
+  const unlocked = next.stamps.filter((key) => !previous.stamps.includes(key));
+  const message = "获得故事印章 · " + unlocked.map((key) => STAMPS[key]).join("、");
+  const notice = main.querySelector(".stamp-notice");
+  if (notice) { notice.hidden = false; notice.textContent = message; }
+  const nextMoves = main.querySelector(".ending-options");
+  if (nextMoves && unlocked.includes("four")) nextMoves.append(button("回故事册", () => show("home"), "primary"));
+  notification(message);
+  if (soundEnabled && !isCareStory()) void playSound("stamp");
+}
+
 function renderHome() {
   const panel = element("section", "", "panel");
   const top = element("div", "", "hero");
   const detail = heading("同一个发薪日，再过一次");
-  top.append(element("span", "从你在意的一件事开始", "kicker"), detail,
-    element("p", "愿望、必付和临时的心动放在同一张地图上。换一个决定，看看月底会怎样。"));
-  const actions = element("div", "", "actions");
-  actions.append(button("拿 6,000 元试玩", () => perform(() => addRun(save, "Y01"), "play"), "primary"));
-  if (selectedRun(save)) actions.append(button("继续上一次演练", () => show("play")));
-  actions.append(link("管我家的钱", "/finance", "quiet-link"));
-  top.append(actions);
+  top.append(detail, element("p", "拿一份工资走到月底。先保住一件喜欢的事，再重来一次，看看哪一步能帮愿望多留一点。"),
+    gameScene("welcome", { effect: "parade" }), launchStory());
   panel.append(top);
   if (storageWarning) panel.append(element("p", storageWarning, "warning"));
   panel.append(selfSetup());
   const linked = element("div", "", "actions");
   linked.append(button("选择已授权的账户开局", (event) => openAccountSetup(event.currentTarget)));
   if (cloudId) linked.append(button("续上一次已授权演练", () => reloadCloud(cloudId)));
-  panel.append(linked);
-  libraryList(panel);
+  panel.append(linked, chapterJourney());
+  const library = element("section", "", "story-library");
+  library.append(element("h2", "故事地图"));
+  libraryList(library);
+  panel.append(library);
   const tools = element("section", "", "toolbox");
-  tools.append(element("h2", "故事印章"), stampCards());
+  tools.append(element("h2", "我的存档"));
   const actions2 = element("div", "", "actions");
   actions2.append(button("看看模拟鸡舍", () => show("coop")),
     button(save.preferences.roles ? "关掉角色对白" : "打开角色对白", () => perform(() => setRoles(save, !save.preferences.roles))));
@@ -448,11 +641,19 @@ function displayAmount(minor, signed = false) {
   return (signed && minor > 0 ? "+" : "") + amount(minor);
 }
 
+function comparisonCard(title, run) {
+  const card = element("div", "", "comparison-balance");
+  const status = run.shortfall ? "到期缺口 " + amount(run.shortfall.missingMinor) :
+    run.missing ? "等待资料" : run.balanceMinor === 0 ? "月光" : "已结算";
+  card.append(element("span", title), element("strong", displayAmount(run.balanceMinor)), element("small", status));
+  return card;
+}
+
 function compareBlock(group, active, run) {
   const options = group.branches.filter((branch) => branch.id !== active.id && restoreRun(branch.run).status !== "playing");
   if (!options.length) return null;
-  const wrap = element("div", "", "comparison");
-  const label = element("label", "挑一条旧路线来比较", "field");
+  const wrap = element("section", "", "comparison");
+  const label = element("label", "选择对照的原局", "field");
   const select = element("select");
   for (const branch of options) {
     const number = group.branches.indexOf(branch) + 1;
@@ -460,11 +661,17 @@ function compareBlock(group, active, run) {
     option.value = branch.id;
     select.append(option);
   }
+  if (options.some(({ id }) => id === active.parentId)) select.value = active.parentId;
   label.append(select);
   const content = element("div");
   function fill() {
-    const base = restoreRun(options.find((branch) => branch.id === select.value).run);
+    const branchId = select.value;
+    const original = options.find(({ id }) => id === branchId);
+    const base = restoreRun(original.run);
     const result = compareRuns(base, run);
+    const pair = element("div", "", "comparison-pair");
+    pair.append(comparisonCard(`原局 · 第 ${group.branches.indexOf(original) + 1} 局`, base),
+      comparisonCard(`本局 · 第 ${group.branches.indexOf(active) + 1} 局`, run));
     const changes = element("ul", "", "history");
     for (const [index, change] of result.changes.entries()) {
       const row = element("li", "", index === 0 ? "first-change" : "");
@@ -473,80 +680,284 @@ function compareBlock(group, active, run) {
       if (change.previousDay !== change.nextDay) name.append(element("small", (change.previousDay ?? "未到这一天") + " → " + (change.nextDay ?? "未到这一天")));
       const value = element("span", displayAmount(change.differenceMinor, true));
       if (change.before === "shortfall" && change.after === "posted") value.append(element("small", "这次按时付清"));
+      if (Object.hasOwn(run.selections, change.id)) {
+        value.append(button("回到这一步", () => perform(() => branchRun(save, change.id), "play"), "quiet-branch"));
+      }
       row.append(name, value);
       changes.append(row);
     }
-    if (!result.changes.length) changes.append(element("li", "同样的起点和选择，得到了同样的结局。"));
-    const evidence = reveal("打开两局差异和来源", changes, () => commit(openEvidence(save, "comparison", select.value)));
-    content.replaceChildren(element("p", (result.sameConditions ? "可用余额变化 " : "起点或外部条件改变，余额变化 ") +
-      displayAmount(result.differenceMinor, true)), evidence, timeline(base, "回看对比局的时间线"));
+    if (!result.changes.length) changes.append(element("li", "两局走了同一条路，结局一样。"));
+    const detail = element("div");
+    if (run.cardId === "L01" && result.sameConditions && run.selections.egg !== base.selections.egg) {
+      const hatched = run.selections.egg === "hatch" ? run : base;
+      const kept = hatched === run ? base : run;
+      const nextRound = new Intl.NumberFormat("zh-CN", { style: "percent", signDisplay: "always", maximumFractionDigits: 2 })
+        .format(hatched.metrics.secondChangeMinor / hatched.metrics.investedMinor);
+      detail.append(element("p", "上一轮放回去的 " + amount(hatched.metrics.investedMinor - kept.metrics.investedMinor) +
+        " × 第二轮 " + nextRound + " ＝ " + displayAmount(hatched.metrics.secondChangeMinor - kept.metrics.secondChangeMinor, true) + "。", "egg-math"));
+    }
+    detail.append(changes);
+    const evidence = reveal("打开两局差异和来源", detail, () => earnEvidence("comparison", branchId));
+    const total = (result.sameConditions ? "可用余额变化 " : "另一个情景 · 可用余额变化 ") + displayAmount(result.differenceMinor, true);
+    const first = result.changes[0];
+    const lede = element("p", total, "comparison-lede");
+    if (first) lede.append(element("small", "第一次走向不同 · " + first.label));
+    content.replaceChildren(pair, lede, evidence, timeline(base, "回看对比局的时间线"));
   }
   select.addEventListener("change", fill);
   fill();
-  wrap.append(label, content);
+  wrap.append(element("h2", "这个月，两种走法"), label, content);
   return wrap;
 }
 
-function stageMap(run) {
+function choiceOutcome(before, after) {
+  const index = after.timeline.findIndex(({ id }) => id === before.nextChoice?.id);
+  return index === -1 ? null : { choice: after.timeline[index], followups: after.timeline.slice(index + 1) };
+}
+
+function turnFeedback() {
+  if (!turnResult) return null;
+  const { choice, followups } = turnResult;
+  const note = element("div", "", "turn-feedback");
+  note.setAttribute("role", "status");
+  let change = choice.deltaMinor ? displayAmount(choice.deltaMinor, true) : "当前未扣款";
+  if (choice.outcome === "skipped") change = "可用资金差 " + amount(choice.optionalShortfallMinor) + "，已放回";
+  if (choice.outcome === "unverified") change = "可用资金待核，已放回";
+  if (choice.outcome === "shortfall") change = "已记到期待付，尚未扣款";
+  note.append(element("span", "刚才的选择", "feedback-label"), element("strong", choice.choiceLabel), element("span", change));
+  if (followups.length) {
+    const list = element("ul");
+    for (const event of followups) list.append(element("li", `${event.day} · ${event.label} · ` +
+      (event.outcome === "shortfall" ? "到期未付" : event.outcome === "skipped" ? "资金不足，未扣款" :
+        !event.deltaMinor ? "余额不变" : displayAmount(event.deltaMinor, true))));
+    if (followups.length > 3) note.append(reveal("打开随后发生的 " + followups.length + " 项", list));
+    else note.append(list);
+  }
+  return note;
+}
+
+function rewindPoint(run) {
+  const preferred = { Y01: "coat", Y02: "machine", F01: "class", F02: "dinner", F04: "bulk", L01: "egg", L02: "liquidity", L03: "fees" }[run.cardId];
+  const choices = run.timeline.filter(({ choiceId }) => choiceId);
+  return choices.find(({ id }) => id === preferred) ?? choices.at(-1);
+}
+
+function rewindCaption(run) {
+  return { Y01: "回到买外套之前", F01: "回到报课之前", F02: "重新安排三个傍晚", L01: "回到第一枚蛋" }[run.cardId] ?? "重选这次关键决定";
+}
+
+function chapterNotice(panel) {
+  const notice = element("div", "", "stamp-notice");
+  notice.hidden = true;
+  panel.append(notice);
+}
+
+function stageMap(run, panel) {
+  const wrap = element("div", "", "story-map");
+  const stop = storyStop(run);
+  const kind = run.cardId === "F03" ? "care" : run.cardId === "L01" ? "egg" : "map";
+  const state = kind === "egg" && run.selections.egg === "hatch" ? "hatched" : undefined;
+  wrap.append(gameScene(kind, { stop, ...sceneMotion, state,
+    tempting: save.preferences.roles && Boolean(run.nextChoice?.temptation) && !run.nextChoice?.urgent }));
+  const controls = element("ol", "", "story-landmarks");
+  controls.setAttribute("aria-label", "发薪地图节点");
+  const readout = element("p", "", "story-map-note muted");
+  readout.setAttribute("aria-live", "polite");
+  const initial = run.timeline[0];
+  const obligations = run.timeline.filter(({ required }) => required);
+  const next = run.nextChoice;
+  const labels = [
+    ["start", "开局", () => initial ? initial.day + " · " + initial.label : "这是本局的起点。"],
+    ["bills", "本期账单", () => obligations.length ? obligations.map(({ day, label, outcome, deltaMinor }) =>
+      day + " · " + label + " " + (outcome === "shortfall" ? "尚缺 " + amount(run.shortfall.missingMinor) : amount(Math.abs(deltaMinor)))).join("；") :
+      "这段演练还没有经过固定付款。"],
+    ["choice", "做决定", () => next ? next.day + " · " + next.label : "本局已经结束，可以打开回放或重生。"],
+    ["end", "结算", () => next ? "选完本局的事项，再看结算。" : run.day + " · " +
+      (run.shortfall ? "到期缺口 " + amount(run.shortfall.missingMinor) : run.missing ? run.missing.reason : "可用余额 " + displayAmount(run.balanceMinor))],
+  ];
+  for (const [name, label, inspect] of labels) {
+    const item = element("li");
+    const action = button(label, () => {
+      readout.textContent = inspect();
+      if (name === "choice" && next) panel.querySelector("[data-choice-focus], [data-story-options] button")?.focus();
+    });
+    if (name === stop) action.setAttribute("aria-current", "step");
+    item.append(action);
+    controls.append(item);
+    if (name === stop) readout.textContent = inspect();
+  }
+  wrap.append(controls, readout);
   const map = element("ol", "", "mini-map");
   for (const event of run.timeline) {
     const item = element("li", event.day + " · " + event.label);
     if (event.outcome === "shortfall") item.className = "warning-text";
     map.append(item);
   }
-  if (run.nextChoice) {
-    const next = element("li", run.nextChoice.day + " · 当前决定", "map-current");
-    next.setAttribute("aria-current", "step");
-    map.append(next);
+  if (next) {
+    const item = element("li", next.day + " · 当前决定", "map-current");
+    item.setAttribute("aria-current", "step");
+    map.append(item);
   }
-  return reveal("打开发薪地图", map);
+  wrap.append(reveal("打开发薪地图", map));
+  return wrap;
+}
+
+function roleNote(kind, pose, ...content) {
+  const note = element("div", "", "role-card character-note");
+  const text = element("div");
+  text.append(...content);
+  note.append(character(kind, pose), text);
+  return note;
+}
+
+function selectStoryChoice(run, id, control, onChoice) {
+  if (onChoice) onChoice(id, control);
+  else perform(() => chooseInSave(save, run.nextChoice.id, id), "play");
+}
+
+function challengeCalendar(days, { label, preset, summary }) {
+  const form = element("form", "", "challenge-form");
+  const calendar = element("div", "", "challenge-days");
+  calendar.setAttribute("role", "group");
+  calendar.setAttribute("aria-label", label);
+  const toggles = days.map(({ label: title, value, checked }) => {
+    const tile = element("label", "", "challenge-tile");
+    const toggle = element("input");
+    toggle.type = "checkbox";
+    toggle.name = "chosen-day";
+    toggle.value = String(value);
+    toggle.checked = checked;
+    tile.append(toggle, element("span", title));
+    calendar.append(tile);
+    return toggle;
+  });
+  const output = element("p", "", "challenge-summary");
+  output.setAttribute("aria-live", "polite");
+  const refresh = () => { output.textContent = summary(toggles.filter((toggle) => toggle.checked).length); };
+  calendar.addEventListener("change", refresh);
+  if (preset) {
+    const actions = element("div", "", "actions challenge-presets");
+    for (const [text, count] of preset) actions.append(button(text, () => {
+      toggles.forEach((toggle, index) => { toggle.checked = index < count; });
+      refresh();
+    }));
+    form.append(actions);
+  }
+  form.append(calendar, output);
+  refresh();
+  return { form, toggles };
+}
+
+function courseCalendar(current, onChoice) {
+  const days = current.agenda.map(({ label, available }, i) => ({ label, checked: available, value: i + 1 }));
+  const packagePrice = current.options.find(({ id }) => id === "pack").costMinor;
+  const { form, toggles } = challengeCalendar(days, {
+    label: "实际能去的课程", summary: (count) => `能到场 ${count} / ${days.length} 节 · ` +
+      (count ? `整包每次实际到场约 ${amount(Math.round(packagePrice / count))}` : "整包成本无法按到场次数比较"),
+  });
+  const submit = element("button", "按这些日期另开情景", "primary");
+  submit.type = "submit";
+  form.append(submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const lessonDays = toggles.filter(({ checked }) => checked).map(({ value }) => Number(value));
+    const conditions = { variant: "custom-attendance", lessonDays };
+    if (onChoice) cloudMutation("branches", { mode: "new_scenario", conditions }, submit);
+    else perform(() => branchRun(save, "condition", conditions), "play");
+  });
+  return reveal("遮住接龙名单，展开自己的课程日历", form);
+}
+
+function lunchCalendar(run, current, onChoice) {
+  const { days, priceMinor } = current.lunchPlan;
+  const { form, toggles } = challengeCalendar(days.map((day) => ({ label: `第 ${day} 日`, value: day, checked: true })), {
+    label: "本月加点日历", preset: [["沿用全部日子", days.length], ["先选前 6 天", 6], ["清空日期", 0]],
+    summary: (count) => `勾选 ${count} 天 · 每次 ${amount(priceMinor)} · 预计共 ${amount(count * priceMinor)}`,
+  });
+  const submit = element("button", "按这张午餐日历继续", "primary");
+  submit.type = "submit";
+  form.append(submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const code = "lunch-" + toggles.map(({ checked }) => checked ? "1" : "0").join("");
+    selectStoryChoice(run, code, submit, onChoice);
+  });
+  return reveal("按日子安排这 15 顿", form);
+}
+
+function pocketChallenge(run, current, onChoice) {
+  const form = element("form", "", "challenge-form pocket-challenge");
+  form.dataset.storyOptions = "";
+  const pair = element("div", "", "pocket-pair");
+  const loose = element("strong");
+  const locked = element("strong");
+  for (const [title, total] of [["随时能取", loose], ["第 90 日可取", locked]]) {
+    const card = element("div", "", "pocket-card");
+    card.append(element("span", title), total);
+    pair.append(card);
+  }
+  const label = element("label", "放进锁定口袋的金额", "pocket-slider");
+  const slider = element("input");
+  slider.type = "range";
+  slider.name = "locked-pockets";
+  slider.dataset.choiceFocus = "";
+  slider.min = "0";
+  slider.max = String(current.options.length - 1);
+  slider.step = "1";
+  slider.value = String(Math.floor(current.options.length / 2));
+  label.append(slider);
+  const controls = element("div", "", "actions pocket-controls");
+  const less = button("少锁 ¥100", () => { slider.stepDown(); refresh(); });
+  const more = button("多锁 ¥100", () => { slider.stepUp(); refresh(); });
+  function refresh() {
+    const picked = current.options[Number(slider.value)];
+    const lockedMinor = Number(picked.id) * 100;
+    loose.textContent = amount(run.balanceMinor - lockedMinor);
+    locked.textContent = amount(lockedMinor);
+    slider.setAttribute("aria-valuetext", picked.label);
+    less.disabled = slider.value === slider.min;
+    more.disabled = slider.value === slider.max;
+  }
+  slider.addEventListener("input", refresh);
+  const submit = element("button", "带着这两只口袋去买票", "primary");
+  submit.type = "submit";
+  controls.append(less, more);
+  form.append(pair, label, controls, submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    selectStoryChoice(run, current.options[Number(slider.value)].id, submit, onChoice);
+  });
+  refresh();
+  return form;
 }
 
 function showChoices(panel, current, run, onChoice) {
-  if (current.help) panel.append(element("p", current.help, "muted"));
-  if (current.urgent) panel.append(link("现在就去照护，演练替我留在这里", "/finance#care", "care-link"));
-  if (current.agenda) {
-    const schedule = element("form", "", "custom-setup");
-    const list = element("ol", "", "agenda");
-    for (const [i, { label, available }] of current.agenda.entries()) {
-      const row = element("li");
-      const field = element("label", "", "inline-field");
-      const control = element("input");
-      control.type = "checkbox";
-      control.name = "lessons";
-      control.value = String(i + 1);
-      control.checked = available;
-      field.append(control, document.createTextNode(label));
-      row.append(field);
-      list.append(row);
-    }
-    const recalculate = element("button", "按这些日期另开情景");
-    recalculate.type = "submit";
-    schedule.append(list, recalculate);
-    schedule.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const lessonDays = new FormData(schedule).getAll("lessons").map(Number);
-      if (onChoice) cloudMutation("branches", { mode: "new_scenario", conditions: { variant: "custom-attendance", lessonDays } }, recalculate);
-      else perform(() => branchRun(save, "condition", { variant: "custom-attendance", lessonDays }), "play");
-    });
-    panel.append(reveal("遮住接龙名单，展开自己的课程日历", schedule));
+  const decision = element("section", "", "story-decision");
+  if (current.urgent) decision.append(link("现在就去照护，演练替我留在这里", "/finance#care", "care-link"));
+  if (current.help) decision.append(element("p", current.help, "muted"));
+  if (current.agenda) decision.append(courseCalendar(current, onChoice));
+  if (current.lunchPlan) decision.append(lunchCalendar(run, current, onChoice));
+  if (run.cardId === "L02" && current.id === "liquidity") {
+    decision.append(pocketChallenge(run, current, onChoice));
+    panel.append(decision);
+    return;
   }
   if (save.preferences.roles && current.battle) {
-    const caseNote = element("div", "", "role-card");
-    const prompt = element("p", current.battle.prompt);
-    const evidence = element("p", current.battle.evidence);
-    caseNote.append(element("small", "演练角色 · 预置对白"), prompt, evidence);
-    panel.append(reveal(current.battle.optionalForParent ? "帮我挡一挡催促" : "和节俭老丈人说说理由", caseNote));
+    const pose = sceneMotion?.effect === "rewind" ? "recount" : "red-pen";
+    const caseNote = roleNote("father", pose, element("small", "演练角色 · 预置对白"),
+      element("p", current.battle.prompt), element("p", current.battle.evidence));
+    decision.append(reveal(current.battle.optionalForParent ? "帮我挡一挡催促" : "和节俭老丈人说说理由", caseNote));
   }
-  if (save.preferences.roles && current.temptation) panel.append(element("span", "黄鼠狼来了 · 一笔可选消费", "kicker"));
-  const actions = element("div", "", "actions");
-  for (const { id, label } of current.options) {
-    actions.append(button(label, (event) => {
-      if (onChoice) onChoice(id, event.currentTarget);
-      else perform(() => chooseInSave(save, run.nextChoice.id, id), "play");
-    }));
+  if (save.preferences.roles && current.temptation && !current.urgent) decision.append(element("span", "黄鼠狼来了 · 一笔可选消费", "kicker"));
+  const actions = element("div", "", "actions choice-grid");
+  actions.dataset.storyOptions = "";
+  for (const { id, label, costMinor } of current.options) {
+    const action = button(label, (event) => selectStoryChoice(run, id, event.currentTarget, onChoice), "choice-card");
+    if (costMinor > 0 && !/元/.test(label)) action.append(element("small", "预计支出 " + amount(costMinor), "choice-stakes"));
+    actions.append(action);
   }
-  panel.append(actions);
+  decision.append(actions);
+  panel.append(decision);
 }
 
 function settleDetails(run) {
@@ -561,7 +972,7 @@ function settleDetails(run) {
     if (missing) note.append(element("p", missing.day + "买咖啡机预计现金缺口 " + amount(missing.optionalShortfallMinor) + "。演练里这笔可选支出放回了。"));
     if (save.preferences.roles && run.timeline.some(({ id, choiceId, outcome }) =>
       id === "machine-after-pay" && choiceId === "buy" && outcome === "posted")) {
-      note.append(element("p", "节俭老丈人：这题你赢，日期安排清楚了。", "role-card"));
+      note.append(roleNote("father", "concede", element("p", "节俭老丈人：这题你赢，日期安排清楚了。")));
     }
   }
   if (cardId === "F02" && metrics.spentMinor) {
@@ -576,7 +987,7 @@ function settleDetails(run) {
   if (cardId === "F04" && metrics.stock) {
     note.append(element("p", "本周末余 " + metrics.stock + " 片，演练共支付 " + amount(metrics.spentMinor) + "。三箱方案比一箱多占用 ¥84.00，当期实际节省待核。"));
     if (save.preferences.roles && run.selections["stock-check"] === "checked") {
-      note.append(element("p", "下次核对：用完了吗，还是后来换了码？", "role-card"));
+      note.append(roleNote("mother", "check", element("p", "丈母娘：下次核对，用完了吗，还是后来换了码？")));
     }
   }
   if (cardId === "L01") {
@@ -610,33 +1021,50 @@ function bridge(run, active, group, eventId) {
 
 function ending(panel, context) {
   const { group, active, run } = context;
+  const section = element("section", "", "storybook-ending");
+  section.append(element("p", cardStories[run.cardId].ending[run.status], "story-beat"));
   if (run.shortfall) {
-    panel.append(element("p", "这笔已到期。应付 " + amount(run.shortfall.dueMinor) + "，还缺 " +
+    section.append(element("p", "这笔已到期。应付 " + amount(run.shortfall.dueMinor) + "，还缺 " +
       amount(run.shortfall.missingMinor) + "。这笔钱尚未扣款。", "warning"));
   } else if (run.missing) {
-    panel.append(element("p", run.missing.reason + "。结果处于待补资料，可以另开使用演示数字的情景。", "warning"));
+    section.append(element("p", run.missing.reason + "。可以另开使用演示数字的情景。", "warning"));
   } else {
-    panel.append(settleDetails(run));
+    section.append(settleDetails(run));
   }
-  panel.append(timeline(run, "回看本局", () => commit(openEvidence(save, "replay"))));
+  section.append(timeline(run, "回看本局", () => earnEvidence("replay")));
   const comparison = compareBlock(group, active, run);
+  const point = rewindPoint(run);
+  const nextMoves = element("div", "", "actions ending-options");
+  if (point && run.cardId !== "F03") {
+    nextMoves.append(button(rewindCaption(run), () => perform(() => branchRun(save, point.id), "play"), comparison ? "" : "primary"));
+  }
+  if (["Y01", "Y02", "F01", "F02", "F04"].includes(run.cardId)) {
+    nextMoves.append(button("去愿望鸡舍", () => show("coop"), comparison ? "primary" : ""));
+  }
+  if (run.cardId === "L01" && save.stamps.includes("four")) nextMoves.append(button("回故事册", () => show("home"), "primary"));
+  section.append(nextMoves);
+  panel.append(section);
   if (comparison) panel.append(comparison);
   if (run.actions.length && run.status === "settled") {
     const actions = element("div", "", "actions");
     panel.append(element("h2", "带一个决定回现实"),
-      element("p", "打开的只是计划预览，账户、日期和是否确认在真实工作台决定。", "muted"));
-    for (const action of run.actions) {
-      actions.append(button(action.button ?? action.title, () => bridge(run, active, group, action.eventId), "primary"));
-    }
+      element("p", "打开计划预览后，再由你确认真实账户和日期。", "muted"));
+    for (const action of run.actions) actions.append(button(action.button ?? action.title, () => bridge(run, active, group, action.eventId)));
     panel.append(actions);
   }
-  panel.append(element("h2", "回到哪次决定之前"));
   const actions = element("div", "", "actions");
   for (const { id, day, choiceId } of run.timeline) {
     if (choiceId) actions.append(button("回到" + day, () => perform(() => branchRun(save, id), "play")));
   }
   actions.append(button("从本局开头重生", () => perform(() => branchRun(save, "payday"), "play")));
-  panel.append(actions);
+  panel.append(reveal("查看全部复活点", actions));
+}
+
+function localEndingTitle(run) {
+  if (run.shortfall) return "到期还有一笔没付";
+  if (run.missing) return "等补资料";
+  const titles = { F01: "周六的账付清了", F02: "三个傍晚安排好了", F03: "照护这笔账核对好了", F04: "盘点这个周末", L01: "两轮模拟结束了", L02: "到了车票的结局", L03: "两份月结单合上了" };
+  return titles[run.cardId] ?? (run.balanceMinor ? "这个月还有结余" : "月光结局");
 }
 
 function renderPlay() {
@@ -646,14 +1074,27 @@ function renderPlay() {
   const card = cardById(run.cardId);
   const panel = element("section", "", "panel");
   const attempt = group.branches.findIndex((branch) => branch.id === active.id) + 1;
-  panel.append(element("p", "第 " + attempt + " 局 · 模拟日期 " + run.day + " · " + card.title, "meta"));
+  panel.append(element("p", "平行世界 · 第 " + attempt + " 局 · 模拟日期 " + run.day + " · " + card.title, "meta"));
   if (run.input.variant) panel.append(element("p", card.variants[run.input.variant], "kicker"));
-  const settledTitle = run.cardId === "F01" ? "周六的账付清了" : run.balanceMinor ? "这个月还有结余" : "月光结局";
-  const title = heading(run.nextChoice?.label ?? (run.shortfall ? "到期还有一笔没付" : run.missing ? "等补资料" : settledTitle));
-  panel.append(title, element("strong", "可用余额 " + displayAmount(run.balanceMinor), "balance"));
-  if (run.input.wish) panel.append(element("p", "这个月想保住：" + run.input.wish, "muted"));
-  panel.append(stageMap(run));
+  const title = heading(run.nextChoice?.label ?? localEndingTitle(run));
+  const status = element("div", "", "play-status");
+  status.append(element("strong", "可用余额 " + displayAmount(run.balanceMinor), "balance"));
+  if (run.input.wish) status.append(element("span", "愿望 · " + run.input.wish, "play-wish"));
+  panel.append(title, status);
+  if (active.parentId && run.nextChoice) {
+    const parent = group.branches.find(({ id }) => id === active.parentId);
+    const origin = restoreRun(parent.run);
+    const caption = origin.status === "playing" ? "新分支已记录，上一局仍可继续。" :
+      "上一局 · " + (origin.shortfall ? "到期缺口 " + amount(origin.shortfall.missingMinor) : "可用余额 " + displayAmount(origin.balanceMinor));
+    panel.append(element("p", caption, "fork-origin"));
+  }
+  const feedback = turnFeedback();
+  if (feedback) panel.append(feedback);
+  panel.append(stageMap(run, panel));
+  chapterNotice(panel);
   if (run.nextChoice) {
+    const beat = save.preferences.roles || !run.nextChoice.temptation ? cardStories[run.cardId].moments[run.nextChoice.id] : null;
+    if (beat) panel.append(element("p", beat, "story-beat"));
     showChoices(panel, run.nextChoice, run);
     panel.append(timeline(run, "回看已经发生的事"));
   } else {
@@ -683,14 +1124,22 @@ function renderPlay() {
 function renderCoop() {
   const panel = element("section", "", "panel");
   const title = heading("愿望小鸡");
-  const simulation = selectedRun(save);
+  const active = selectedRun(save);
+  const simulation = active?.run.input.wish ? active : findStoryRun((run) => Boolean(run.input.wish)) ?? active;
+  const runId = simulation?.group.id;
   panel.append(element("p", "平行世界 · 模拟鸡舍", "meta"), title);
+  chapterNotice(panel);
   if (simulation?.run.input.wish) panel.append(element("p", simulation.run.input.wish, "kicker"));
-  const currentMinor = save.allocations
-    .filter(({ branchId }) => branchId === null || branchId === simulation?.active.id)
-    .reduce((sum, { minor }) => sum + minor, 0);
+  const practiceMinor = save.allocations.filter(({ branchId }) => branchId === null).reduce((sum, { minor }) => sum + minor, 0);
+  const currentMinor = simulation ? save.allocations.filter(({ branchId }) => branchId === simulation.active.id)
+    .reduce((sum, { minor }) => sum + minor, 0) : practiceMinor;
   const target = simulation?.run.input.goalMinor;
   panel.append(element("strong", "模拟小鸡已留存 " + amount(currentMinor) + (target ? " / " + amount(target) : ""), "balance"));
+  const state = currentMinor === 0 ? "empty" : target && currentMinor >= target ? "ready" :
+    target && currentMinor >= Math.ceil(target / 2) ? "half" : "fed";
+  const effect = simulation && sceneMotion?.practice ? undefined : sceneMotion?.effect;
+  panel.append(gameScene("coop", { effect, state }),
+    element("p", { empty: "食盆空着，可以从一笔模拟留存开始。", fed: "小鸡吃到了第一口。", half: "已经攒到一半，愿望卡挂在窝边。", ready: "愿望金额已达成，出发牌点亮。" }[state], "muted"));
   if (target) {
     const bar = element("progress");
     bar.setAttribute("aria-label", "模拟小鸡的愿望进度");
@@ -698,29 +1147,35 @@ function renderCoop() {
     bar.value = Math.min(currentMinor, target);
     panel.append(bar);
   }
-  panel.append(element("p", "演练留存只算在这只模拟小鸡身上。要核对真实进度，可以去真实工作台。", "muted"));
+  if (simulation && practiceMinor) {
+    const alternate = element("p", "练习小鸡已留 " + amount(practiceMinor) + " · 与这份愿望分开", "practice-receipt");
+    if (sceneMotion?.practice) alternate.setAttribute("role", "status");
+    panel.append(alternate);
+  }
+  panel.append(element("p", "这里只用演练的钱。真实留存可以在工作台核对。", "muted"));
   const form = element("form", "", "custom-setup");
   const error = element("p", "", "warning");
   error.setAttribute("role", "alert");
-  const usable = allocationAvailable(save);
+  const usable = allocationAvailable(save, false, runId);
   const practice = usable === 0;
   const limit = practice ? allocationAvailable(save, true) : usable;
   if (limit) {
     form.append(element("p", practice ? "本局没有能留的钱。你可以另用 60 元模拟练习金。" :
       "本局可分配 " + amount(limit)));
-    form.append(formField("这次留给小鸡（元）", "minor", { inputMode: "decimal", required: true }));
+    const field = formField("这次留给小鸡（元）", "minor", { inputMode: "decimal", required: true });
+    const input = field.querySelector("input");
+    const presets = element("div", "", "actions feed-presets");
+    for (const minor of [2000, 6000].filter((minor) => minor <= limit)) {
+      presets.append(button("留 " + amount(minor), () => { input.value = (minor / 100).toFixed(2); input.focus(); }));
+    }
+    form.append(field, presets);
     const submit = element("button", "喂给模拟小鸡", "primary");
     submit.type = "submit";
     form.append(submit, error);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      try {
-        const value = parseAmount(new FormData(form).get("minor"));
-        commit(allocateSimulation(save, value, practice));
-        render();
-      } catch (problem) {
-        error.textContent = problem.message;
-      }
+      perform(() => allocateSimulation(save, parseAmount(new FormData(form).get("minor")), practice, runId),
+        "coop", (problem) => { error.textContent = problem.message; });
     });
     panel.append(form);
   }
@@ -734,11 +1189,11 @@ function renderCoop() {
       item.append(element("span", label), element("strong", amount(record.minor)));
       allocations.append(item);
     }
-    panel.append(reveal("查看模拟留存来源", allocations, () => commit(openEvidence(save, "allocation"))));
+    panel.append(reveal("查看模拟留存来源", allocations, () => earnEvidence("allocation")));
   }
   panel.append(element("h2", "四章进度"), stampCards());
   const actions = element("div", "", "actions");
-  actions.append(button("去做留蛋和孵回本金的练习", () => perform(() => addRun(save, "L01"), "play")),
+  actions.append(button("去做留蛋和孵回本金的练习", () => visitChapter("four"), "primary"),
     button("返回演练首页", () => show("home")));
   panel.append(actions);
   attach(panel, title);
@@ -766,7 +1221,9 @@ function showCloud(value) {
   }
   cloud = value;
   screen = "cloud";
+  const effect = sceneMotion?.effect;
   render();
+  soundForScene(effect);
 }
 
 async function openAccountSetup(control) {
@@ -851,6 +1308,10 @@ async function cloudMutation(suffix, params, control) {
       { branch_id: current.activeBranchId, expected_version: current.version, ...params });
     if (cloud === current) {
       compareCloud = null;
+      if (next.run) {
+        sceneMotion = storyMotion(current.run, next.run, suffix === "branches");
+        if (suffix === "choices") turnResult = choiceOutcome(current.run, next.run);
+      }
       showCloud(next);
     }
   } catch (error) {
@@ -913,9 +1374,13 @@ function renderCloud() {
   const title = heading(run.nextChoice?.label ?? (run.shortfall ? "到期还有一笔没付" : run.missing ? "等补资料" : "演练已结算"));
   panel.append(element("p", "平行世界 · 模拟日期 " + run.day, "meta"), title,
     element("strong", "演练可用余额 " + displayAmount(run.balanceMinor), "balance"),
-    element("p", "来源核对时间 " + new Date(current.authorizedAsOf).toLocaleString("zh-CN"), "muted"),
-    stageMap(run));
+    element("p", "来源核对时间 " + new Date(current.authorizedAsOf).toLocaleString("zh-CN"), "muted"));
+  const feedback = turnFeedback();
+  if (feedback) panel.append(feedback);
+  panel.append(stageMap(run, panel));
   if (run.nextChoice) {
+    const beat = save.preferences.roles || !run.nextChoice.temptation ? cardStories[run.cardId].moments[run.nextChoice.id] : null;
+    if (beat) panel.append(element("p", beat, "story-beat"));
     showChoices(panel, run.nextChoice, run, (optionId, button) =>
       cloudMutation("choices", { node_id: run.nextChoice.id, option_id: optionId }, button));
   }
@@ -959,9 +1424,13 @@ function render() {
   else if (screen === "play") renderPlay();
   else if (screen === "coop") renderCoop();
   else renderHome();
+  sceneMotion = undefined;
+  turnResult = undefined;
 }
 window.addEventListener("storage", (event) => {
   if (event.key === pilotDeviceKey) showPilotControls();
+  if (event.key === motionKey || event.key === null) readMotionPreference();
+  if (event.key === soundKey || event.key === null) setSoundPreference(event.newValue === "1");
   if (storageAvailable && event.key === SAVE_KEY && event.newValue !== diskVersion) {
     try {
       const local = readLocal();
@@ -1016,6 +1485,8 @@ pilotLink.addEventListener("click", async () => {
   }
 });
 initialize();
+readMotionPreference();
+readSoundPreference();
 try {
   cloudId = sessionStorage.getItem(cloudResumeKey);
 } catch {

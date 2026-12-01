@@ -15,6 +15,37 @@ let grantsByMember = [];
 let publicProducts = [];
 let publicProofEpoch = 0;
 let stopExposure;
+const motionKey = "chicken-egg.reduce-motion";
+const systemReduction = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+function clearCoopEffects() {
+  for (const subject of document.querySelectorAll("[data-coop-playing]")) delete subject.dataset.coopPlaying;
+}
+
+function applyMotionPreference(reduced) {
+  get("workbench-reduce-motion").checked = reduced;
+  if (reduced) {
+    document.documentElement.dataset.reduceMotion = "1";
+    clearCoopEffects();
+  } else delete document.documentElement.dataset.reduceMotion;
+}
+
+const motionPreference = get("workbench-reduce-motion");
+try { applyMotionPreference(localStorage.getItem(motionKey) === "1"); }
+catch { applyMotionPreference(false); }
+motionPreference.addEventListener("change", () => {
+  applyMotionPreference(motionPreference.checked);
+  try {
+    if (motionPreference.checked) localStorage.setItem(motionKey, "1");
+    else localStorage.removeItem(motionKey);
+  } catch {
+    notice("当前浏览器只在此页面保留动画设置。");
+  }
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === motionKey || event.key === null) applyMotionPreference(event.newValue === "1");
+});
+systemReduction.addEventListener?.("change", (event) => { if (event.matches) clearCoopEffects(); });
 
 function notice(text = "", bad = false) {
   get("status").textContent = text;
@@ -64,6 +95,32 @@ function control(parent, label, callback) {
   button.type = "button";
   button.addEventListener("click", () => complete(button, callback));
   return button;
+}
+
+function coopEffect(target, effect) {
+  if (!target || motionPreference.checked || systemReduction.matches || target.closest("[hidden]")) return;
+  if (target.dataset.coopPlaying) {
+    delete target.dataset.coopPlaying;
+    // Restart a replay even when its last animation is still playing.
+    target.getBoundingClientRect();
+  }
+  target.dataset.coopPlaying = effect;
+}
+
+function coopReplay(area, target, effect, label) {
+  const button = dom("button", label, area, "coop-replay");
+  button.type = "button";
+  button.dataset.coopEffect = effect;
+  button.addEventListener("click", () => coopEffect(target, effect));
+  return button;
+}
+
+function coopScene(area, variant) {
+  const scene = dom("div", undefined, area, "coop-mini-scene " + variant);
+  const subject = dom("div", undefined, scene, "coop-subject");
+  subject.setAttribute("aria-hidden", "true");
+  subject.addEventListener("animationend", () => delete subject.dataset.coopPlaying);
+  return { scene, subject };
 }
 
 async function complete(button, callback) {
@@ -186,15 +243,17 @@ const panelReaders = {
 async function panel() {
   if (!dashboard || dashboard.needsHousehold) return;
   const value = location.hash.slice(1);
+  clearCoopEffects();
   if (value !== "membership") stopExposure?.();
   const selected = Array.from(document.querySelectorAll("[data-panel]")).some(({ id }) => id === value) ? value : "home";
+  if (selected === "care") notice();
   for (const item of document.querySelectorAll("[data-panel]")) item.hidden = item.id !== selected;
   for (const item of document.querySelectorAll(".tabs a")) {
     if (item.hash === "#" + selected) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
   }
   const heading = get(selected).querySelector("h2");
-  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: selected !== "care" }); }
   await panelReaders[selected]?.();
 }
 
@@ -203,14 +262,29 @@ async function refresh() {
   renderOpening();
 }
 
+const cashYieldKinds = new Set(["interest", "dividend"]);
+
+function updateYieldEvidence() {
+  const { kind, sourceKey, reference } = get("draft").elements;
+  const yieldReceipt = cashYieldKinds.has(kind.value);
+  sourceKey.required = yieldReceipt;
+  get("draft-source-label").textContent = yieldReceipt ? "已核对的来源业务编号" : "原始凭证号（可选）";
+  get("yield-evidence").hidden = !yieldReceipt;
+  reference.disabled = !yieldReceipt;
+  reference.required = yieldReceipt && !draftEditing?.fields.artifactId;
+}
+
 function fillCandidate(candidate) {
   const form = get("draft");
   form.elements.kind.value = candidate.kind;
   form.elements.amount.value = (candidate.amountMinor / 100).toString();
   form.elements.date.value = candidate.date || today();
   form.elements.description.value = candidate.description;
+  updateYieldEvidence();
   form.elements.description.focus();
 }
+
+get("draft").elements.kind.addEventListener("change", updateYieldEvidence);
 
 async function renderDrafts() {
   const [{ drafts }, { enabled }] = await Promise.all([api("/v1/drafts"), api("/v1/artifacts")]);
@@ -232,7 +306,7 @@ async function renderDrafts() {
         const form = get("draft");
         draftEditing = item;
         fillCandidate({ ...fields, kind: fields.kind === "yield" ? fields.yieldComponent : fields.kind });
-        for (const field of ["accountId", "targetAccountId", "sourceKey", "planId", "originalReceiptId"]) form.elements[field].value = fields[field] ?? "";
+        for (const field of ["accountId", "targetAccountId", "sourceKey", "reference", "planId", "originalReceiptId"]) form.elements[field].value = fields[field] ?? "";
         form.querySelector("button").textContent = "保存修改";
         form.scrollIntoView({ block: "start" });
       });
@@ -245,8 +319,18 @@ async function renderDrafts() {
       control(area, item.status === "prepared" ? "按原草稿核对进度" : "确认这笔真实流水", async (token) => {
         const result = await post(`/v1/drafts/${item.id}/confirm`, { version: item.version, confirmDigest: item.confirmDigest }, token);
         if (result.type === "accounting_confirmation") renderTask(result);
+        const receiptId = result.type === "accounting_confirmation" && result.state !== "posted" ? undefined : result.receiptId;
         await refresh();
         await renderDrafts();
+        const egg = receiptId && dashboard.eggs?.find((candidate) => candidate.receiptId === receiptId && candidate.netMinor > candidate.correctedMinor);
+        if (egg) {
+          const { scene, subject } = coopScene(get("draft-list"), "coop-egg-scene coop-arrival-result");
+          const summary = dom("div", undefined, scene);
+          dom("strong", `核实到账收益 ${yuan(egg.netMinor - egg.correctedMinor)}`, summary);
+          const basket = dom("a", "查看收益蛋篮", summary);
+          basket.href = "#goals";
+          coopEffect(subject, "arrival");
+        }
         return result.type === "accounting_confirmation" ? accountingMessage(result) : `已入账 · 回执 ${result.receiptId}`;
       });
     }
@@ -370,11 +454,37 @@ async function renderPlans() {
   });
 }
 
-function renderGoals() {
+const coopStages = {
+  empty: "食盆空着，可以从一笔已核实的留存开始。",
+  fed: "小鸡有了已核实的留存。",
+  wish: "已攒到一半，愿望卡挂在窝边。",
+  ready: "已攒够愿望金额，出发牌亮了。",
+};
+
+function renderGoals(feedback) {
   list("goal-list", dashboard.goals, "你还没有愿望。", (item, area) => {
-    dom("strong", item.name, area);
+    const current = item.currentMinor;
+    const target = item.targetMinor;
+    const hasWithdrawn = item.withdrawnMinor > 0;
+    const stage = current <= 0 ? "empty" : !target || current / target < 0.5 ? "fed" : current < target ? "wish" : "ready";
+    const { scene, subject } = coopScene(area, "coop-goal-scene");
+    scene.dataset.coopGoal = stage;
+    if (hasWithdrawn) scene.dataset.coopWithdrawn = "1";
+    const description = dom("div", undefined, scene);
+    dom("strong", item.name, description, "coop-name");
+    dom("p", `当前已核实留存 ${yuan(current)}${target ? " / " + yuan(target) : ""}`, description, "money");
+    if (target) {
+      const progress = dom("progress", undefined, description, "coop-progress");
+      progress.max = target;
+      progress.value = Math.min(target, current);
+      progress.setAttribute("aria-label", `${item.name}的愿望进度`);
+    }
+    dom("p", stage === "empty" && hasWithdrawn ? "曾取回留存，可以从下一笔重新开始。" : coopStages[stage], description, "coop-caption");
     dom("p", `已核实原始本金 ${yuan(item.originalPrincipalMinor)} · 已孵化 ${yuan(item.reinvestedMinor)}`, area);
-    if (item.targetMinor) dom("p", "愿望目标 " + yuan(item.targetMinor), area);
+    if (hasWithdrawn) dom("p", "累计已取回 " + yuan(item.withdrawnMinor), area);
+    if (feedback?.goalId === item.id) coopEffect(subject, feedback.effect);
+    if (current > 0) coopReplay(area, subject, "grow", "回看小鸡成长");
+    if (hasWithdrawn) coopReplay(area, subject, "withdraw", "回看取回");
     control(area, "查看来源分配", async () => {
       const data = await api("/v1/goals/" + item.id);
       const all = data.allocations ?? data.goal?.allocations ?? [];
@@ -385,9 +495,43 @@ function renderGoals() {
     });
   });
   list("egg-list", dashboard.eggs ?? [], "这个账期还没有已核实的收益。", (item, area) => {
-    dom("strong", `${item.date} · 到账 ${yuan(item.netMinor)}`, area);
-    dom("p", `待分配 ${yuan(item.availableMinor)} · 已孵化 ${yuan(item.reinvestedMinor)}`, area);
+    const { scene, subject } = coopScene(area, "coop-egg-scene");
+    const description = dom("div", undefined, scene);
+    dom("strong", `${item.date} · 到账 ${yuan(item.netMinor)}`, description, "coop-name");
+    dom("p", `待分配 ${yuan(item.availableMinor)} · 已孵化 ${yuan(item.reinvestedMinor)}`, description, "money");
+    if (item.correctedMinor > 0) dom("p", "已更正 " + yuan(item.correctedMinor), description);
+    if (item.pendingReclassificationMinor > 0) dom("p", "待重新核对 " + yuan(item.pendingReclassificationMinor), description);
     if (item.receiptId) dom("p", "到账回执 " + item.receiptId, area);
+    if (feedback?.eggId === item.id) coopEffect(subject, feedback.effect);
+    if (item.netMinor > item.correctedMinor) {
+      coopReplay(area, subject, "arrival", "回看收益到账");
+      if (!item.collected) control(area, "收蛋并标为已看", async (token) => {
+        await post(`/v1/eggs/${item.id}/collect`, {}, token);
+        await refresh();
+        renderGoals({ eggId: item.id, effect: "arrival" });
+        return "收益已标为看过";
+      });
+      else dom("p", "已看过这笔到账", area);
+    }
+    const hatches = item.hatches ?? [];
+    if (hatches.length) {
+      const details = dom("details", undefined, area);
+      dom("summary", "查看实际孵化和投入回执", details);
+      for (const hatch of hatches) {
+        const line = dom("div", undefined, details, "entry");
+        const { scene: hatchScene, subject: chick } = coopScene(line, "coop-hatch-scene");
+        const hatchDescription = dom("div", undefined, hatchScene);
+        dom("strong", hatch.automatic ? "自动结转孵化" : "实际再投入孵化", hatchDescription, "coop-name");
+        dom("p", `${hatch.date} · ${yuan(hatch.amountMinor)} · 仍留存 ${yuan(hatch.remainingMinor)}`, hatchDescription);
+        control(line, "核对投入回执", async () => {
+          const receipt = await api("/v1/transactions/" + encodeURIComponent(hatch.reinvestmentReceiptId));
+          const readback = line.querySelector(".coop-receipt") ?? dom("p", undefined, line, "coop-receipt");
+          readback.textContent = `投入回执 ${receipt.id} · ${receipt.date}`;
+          return "已读取当前权限下的投入回执";
+        });
+        if (hatch.remainingMinor > 0) coopReplay(line, chick, "hatch", "回看孵化");
+      }
+    }
   });
 }
 
@@ -914,14 +1058,20 @@ bind("media", async (fields, form, token) => {
   return "识别文字已填入输入框，请先核对";
 });
 bind("draft", async (fields, form, token) => {
+  const yieldReceipt = cashYieldKinds.has(fields.kind);
+  const reference = fields.reference?.trim();
+  if (yieldReceipt && (!fields.sourceKey.trim() || (!reference && !draftEditing?.fields.artifactId))) {
+    throw new Error("请填写实际到账的来源业务编号和已核对的凭证说明。");
+  }
   const draft = { accountId: fields.accountId, description: fields.description, date: fields.date,
     amountMinor: cents(fields.amount), kind: fields.kind, sourceKey: fields.sourceKey || null,
     planId: fields.planId || null, originalReceiptId: fields.originalReceiptId || null,
-    targetAccountId: fields.targetAccountId || null };
+    targetAccountId: fields.targetAccountId || null, ...(yieldReceipt ? { reference: reference || null } : {}) };
   if (draftEditing) {
     await patch("/v1/drafts/" + draftEditing.id, { version: draftEditing.version, changes: draft }, token);
   } else await post("/v1/drafts", draft, token);
   draftEditing = null; form.reset(); form.elements.date.value = today();
+  updateYieldEvidence();
   form.querySelector("button").textContent = "保存草稿";
   await renderDrafts();
   return "草稿已保存，余额待你确认后才变化";
@@ -1029,7 +1179,14 @@ bind("decision", async (fields, form, token) => {
     amountMinor: cents(fields.amount), description: fields.description } : {};
   const result = await post("/v1/decision-cards", { ...detail, purpose: fields.purpose }, token);
   const area = get("decision-result");
-  area.replaceChildren(dom("p", result.question ?? result.message));
+  area.replaceChildren();
+  if (result.role === "老丈人") {
+    const { scene, subject } = coopScene(area, "coop-role-scene");
+    const copy = dom("div", undefined, scene);
+    dom("strong", result.role, copy);
+    dom("p", result.message, copy);
+    coopEffect(subject, "review");
+  } else dom("p", result.question ?? result.message, area);
   if (result.step === "direct") {
     const link = dom("a", "直接去照护页", area, "button");
     link.href = "#care";
@@ -1076,12 +1233,16 @@ bind("allocation", async (fields, form, token) => {
   await post(`/v1/goals/${fields.goalId}/allocations`, { accountId: fields.accountId, amountMinor: cents(fields.amount),
     direction: fields.direction, confirmed: true, ...(fields.direction === "out" ? { allocationId: fields.sourceRef } : { sourceRef: fields.sourceRef || null }),
   }, token);
-  await refresh(); renderGoals(); return "已有资金的归属已更新";
+  await refresh();
+  renderGoals({ goalId: fields.goalId, effect: fields.direction === "out" ? "withdraw" : "grow" });
+  return "已有资金的归属已更新";
 });
 bind("hatch", async (fields, form, token) => {
   await post(`/v1/eggs/${fields.eggId}/hatches`, { goalId: fields.goalId, amountMinor: cents(fields.amount),
     reinvestmentReceiptId: fields.reinvestmentReceiptId }, token);
-  await refresh(); renderGoals(); return "已核对实际再投入";
+  await refresh();
+  renderGoals({ goalId: fields.goalId, eggId: fields.eggId, effect: "hatch" });
+  return "已核对实际再投入";
 });
 bind("report", async (fields, form, token) => {
   const accountIds = Array.from(form.elements.accountIds.selectedOptions, ({ value }) => value).filter(Boolean);

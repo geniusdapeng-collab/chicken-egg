@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { gameArt } from "../demo/art-assets.mjs";
 import { ServiceError, check } from "./error.mjs";
 import { getToken } from "./identity.mjs";
 
-const mime = new Map([["html", "text/html"], ["mjs", "text/javascript"], ["css", "text/css"]]);
+const mime = new Map([["html", "text/html"], ["mjs", "text/javascript"], ["css", "text/css"], ["webp", "image/webp"]]);
 const mutations = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const defaultAssets = {
   "/": "./demo/index.html", "/demo.css": "./demo/demo.css", "/app.mjs": "./demo/app.mjs",
+  "/visuals.css": "./demo/visuals.css", "/visuals.mjs": "./demo/visuals.mjs",
+  "/story.css": "./demo/story.css", "/story-content.mjs": "./demo/story-content.mjs", "/sounds.mjs": "./demo/sounds.mjs",
   "/game.mjs": "./game.mjs", "/scenarios.mjs": "./scenarios.mjs", "/game-save.mjs": "./game-save.mjs",
   "/simulation-worker.mjs": "./demo/simulation-worker.mjs",
   "/finance": "./workbench/index.html", "/finance.css": "./workbench/finance.css", "/finance.mjs": "./workbench/finance.mjs",
+  ...gameArt,
 };
 
 export function respond(response, status, payload, headers = {}) {
@@ -100,8 +104,9 @@ export function productHttp({ identity, apiRoutes, origin, assets = defaultAsset
       const asset = Object.hasOwn(assets, url.pathname) ? assets[url.pathname] : null;
       check(asset, 404, "page_not_found", "页面不存在");
       const content = await readFile(new URL(asset, new URL("../", import.meta.url)));
+      const format = mime.get(asset.split(".").pop()) ?? "application/octet-stream";
       response.writeHead(200, {
-        "Content-Type": (mime.get(asset.split(".").pop()) ?? "application/octet-stream") + "; charset=utf-8",
+        "Content-Type": format.startsWith("text/") ? format + "; charset=utf-8" : format,
         "Content-Length": content.length,
         "Cache-Control": "no-cache",
       });

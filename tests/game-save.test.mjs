@@ -105,3 +105,21 @@ test("entered course dates become distinct scenario, fee correction preserves on
   assert.equal(statement.nextChoice.id, "fee-corrected");
   assert.equal(choose(statement, "fee-corrected", "understand").timeline.every(({ deltaMinor }) => deltaMinor === 0), true);
 });
+
+
+test("打开复利支线后，仍可把愿望鸡舍的新增留存记到原演练分支", () => {
+  let save = addRun(newSave(), "F01", { wish: "去旅行", goalMinor: 80000 });
+  save = chooseInSave(save, "class", "trial");
+  const { group, active } = selectedRun(save);
+  save = allocateSimulation(save, 40000);
+  save = addRun(save, "L01");
+  assert.equal(allocationAvailable(save), 0);
+  assert.equal(allocationAvailable(save, false, group.id), 30000);
+  save = allocateSimulation(save, 30000, false, group.id);
+  assert.equal(selectedRun(save).run.cardId, "L01");
+  assert.equal(selectedRun(localReload(save), group.id).run.input.wish, "去旅行");
+  assert.deepEqual(save.allocations.map(({ runId, branchId, minor }) => [runId, branchId, minor]),
+    [[group.id, active.id, 40000], [group.id, active.id, 30000]]);
+  assert.throws(() => allocateSimulation(save, 1, false, group.id), /可分配/);
+  assert.throws(() => allocateSimulation(save, 1, false, "missing"), /可分配/);
+});

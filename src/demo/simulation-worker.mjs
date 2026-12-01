@@ -1,6 +1,10 @@
 // This service worker caches the public game shell, never account requests or private responses.
-const CACHE = "chicken-egg-public-simulation-v1";
-const PATHS = new Set(["/", "/demo.css", "/app.mjs", "/game.mjs", "/game-save.mjs", "/scenarios.mjs"]);
+const CACHE = "chicken-egg-public-simulation-v5";
+const PATHS = new Set([
+  "/", "/demo.css", "/visuals.css", "/visuals.mjs", "/story.css", "/story-content.mjs", "/sounds.mjs", "/app.mjs", "/game.mjs", "/game-save.mjs", "/scenarios.mjs",
+  "/art/welcome.webp", "/art/map.webp", "/art/coop.webp", "/art/care.webp", "/art/chick.webp", "/art/egg.webp",
+  "/art/father.webp", "/art/mother.webp", "/art/weasel.webp",
+]);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([...PATHS])).then(() => self.skipWaiting()));

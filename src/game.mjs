@@ -1,4 +1,4 @@
-import { cards, scenario } from "./scenarios.mjs";
+import { cards, lunchPlanChoice, scenario } from "./scenarios.mjs";
 
 export { cards };
 export const MAX_MINOR = 1000000000000;
@@ -80,10 +80,11 @@ function addMetrics(target, entries = {}) {
 }
 
 function snapshotChoice(cardId, source) {
-  const { id, options, label, day, help, temptation, battle, agenda, urgent } = source;
+  const { id, options, label, day, help, temptation, battle, agenda, urgent, lunchPlan } = source;
   return Object.freeze({
     id, label, day: displayDay(cardId, day), help, temptation, battle: battle && Object.freeze({ ...battle }),
     agenda: agenda && Object.freeze(agenda.map((item) => Object.freeze({ ...item }))), urgent,
+    ...(lunchPlan && { lunchPlan: Object.freeze({ ...lunchPlan }) }),
     options: Object.freeze(options.map(({ id, label, costMinor }) => Object.freeze({ id, label, costMinor }))),
   });
 }
@@ -116,7 +117,7 @@ function execute(cardId, packVersion, input, selections) {
       status = "playing";
       break;
     }
-    const chosen = source.options?.find((item) => item.id === selections[id]);
+    const chosen = source.options?.find((item) => item.id === selections[id]) ?? lunchPlanChoice(source.lunchPlan, selections[id]);
     if (source.options && !chosen) throw new RangeError("选择不属于当前事件");
     if (chosen) applied[id] = chosen.id;
     const beforeMinor = balanceMinor;
@@ -149,7 +150,7 @@ function execute(cardId, packVersion, input, selections) {
       lowestMinor = Math.min(lowestMinor, balanceMinor);
     }
     const event = { id, day, label, choiceId: chosen?.id ?? null, choiceLabel: chosen?.label ?? null,
-      beforeMinor, deltaMinor, balanceMinor, outcome, optionalShortfallMinor, note: source.note ?? null };
+      beforeMinor, deltaMinor, balanceMinor, outcome, optionalShortfallMinor, required: source.required === true, note: source.note ?? null };
     if (cardId === "L02" && id === "ticket") {
       metrics.ticketAvailableMinor = beforeMinor;
       metrics.ticketMissingMinor = optionalShortfallMinor;
@@ -184,7 +185,9 @@ export function choose(run, choiceId, optionId) {
   if (run.world !== "simulation" || run.nextChoice?.id !== choiceId) {
     throw new RangeError("只能改变当前待选事件。已走过的事件可在重生时改变。");
   }
-  if (!run.nextChoice.options.some(({ id }) => id === optionId)) throw new RangeError("选择不属于当前事件");
+  if (!run.nextChoice.options.some(({ id }) => id === optionId) && !lunchPlanChoice(run.nextChoice.lunchPlan, optionId)) {
+    throw new RangeError("选择不属于当前事件");
+  }
   return execute(run.cardId, run.packVersion, run.input, { ...run.selections, [choiceId]: optionId });
 }
 

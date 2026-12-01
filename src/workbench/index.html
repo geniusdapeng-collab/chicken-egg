@@ -47,7 +47,10 @@
       <section id="home" data-panel>
         <div class="split">
           <article><h2>今天能用</h2><strong class="sum" id="available">—</strong><p id="next-due"></p><a class="button" href="#calendar">看接下来哪天最紧</a></article>
-          <article><h2>我的愿望</h2><p id="goal-summary"></p><a class="button" href="#goals">去看小鸡</a></article>
+          <article class="coop-home">
+            <h2>我的愿望</h2><p id="goal-summary"></p><a class="button" href="#goals">去看小鸡</a>
+            <div class="coop-home-picture" aria-hidden="true"></div>
+          </article>
         </div>
         <h2>开始账户</h2><p>可用余额是起点。下一笔收入和房租等必付，可在下方一次填好。</p>
         <form id="start-account">
@@ -87,7 +90,8 @@
           <label>实际金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
           <label>类型<select name="kind"><option value="expense">支出</option><option value="income">收入</option><option value="interest">到账利息</option><option value="dividend">现金分红</option><option value="refund">退款或报销</option><option value="transfer">内部转账</option><option value="repayment">还信用卡</option><option value="reinvest">核实实际再投入</option><option value="reversal">冲正原流水</option><option value="fee">已扣费用</option></select></label>
           <label>转入账户（转账、还款、再投入时填写）<select name="targetAccountId" data-accounts></select></label>
-          <label>原始凭证号（可选）<input name="sourceKey" maxlength="160"></label>
+          <label><span id="draft-source-label">原始凭证号（可选）</span><input name="sourceKey" maxlength="160"></label>
+          <label id="yield-evidence" hidden>到账凭证说明<input name="reference" maxlength="220" placeholder="如银行结息回单或券商现金分红凭证" disabled></label>
           <label>关联计划号（可选）<input name="planId" maxlength="110"></label>
           <label>关联原流水回执（更正或报销用）<input name="originalReceiptId" maxlength="110"></label>
           <button>保存草稿</button>
@@ -203,7 +207,10 @@
         </details>
       </section>
       <section id="goals" data-panel hidden>
-        <h2>愿望鸡舍</h2>
+        <div class="coop-heading">
+          <div><h2>愿望鸡舍</h2><p>照看每个愿望里已核实的留存、到账收益和投入回执。</p></div>
+          <div class="coop-home-picture" aria-hidden="true"></div>
+        </div>
         <form id="goal"><label>愿望<input name="name" maxlength="120" required></label>
           <label>目标金额（元，可留空）<input name="amount" type="number" step="0.01" min="0.01"></label><button>建立愿望</button></form>
         <div id="goal-list"></div>
@@ -220,6 +227,7 @@
           <label>来源编号（取回时填原分配编号）<input name="sourceRef" maxlength="160"></label>
           <button>确认资金归属</button>
         </form>
+        <h3 class="coop-basket-heading">收益蛋篮</h3>
         <div id="egg-list"></div>
         <form id="hatch">
           <h3>用实际投入孵化</h3>
@@ -231,8 +239,13 @@
         </form>
       </section>
       <section id="care" data-panel hidden>
-        <h2>照护优先</h2><p>按需要先处理。你可以现在核对可用账户，晚些再记实际支出和收到的报销。</p>
-        <p id="care-balance"></p><a class="button" href="#intake">补记支出或报销</a>
+        <div id="care-mode">
+          <div>
+            <h2>照护优先</h2><p>按需要先处理。你可以现在核对可用账户，晚些再记实际支出和收到的报销。</p>
+            <p id="care-balance"></p><a class="button" href="#intake">补记支出或报销</a>
+          </div>
+          <div class="coop-care-scene" aria-hidden="true"></div>
+        </div>
       </section>
       <section id="reports" data-panel hidden>
         <h2>提醒和报告</h2><div id="inbox-list"></div>
@@ -280,6 +293,7 @@
       </section>
       <section id="settings" data-panel hidden>
         <h2>共享和设置</h2>
+        <label class="check motion-preference"><input id="workbench-reduce-motion" type="checkbox"> 减少此设备上的动画</label>
         <form id="invite"><label>受邀人邮箱<input name="email" type="email" required></label><button>生成家庭邀请</button></form>
         <form id="grant"><label>家庭成员<select name="userId" data-members required></select></label><label>指定账户<select name="accountId" data-accounts required></select></label><label>权限<select name="permission"><option value="read">只读</option><option value="confirm">读、草稿及核对</option><option value="revoke">撤回</option></select></label>
           <fieldset><legend>额外用途</legend>
