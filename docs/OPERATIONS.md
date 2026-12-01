@@ -13,10 +13,13 @@
 | `CHICKEN_EGG_ALLOW_REGISTRATION` | 设为 1 可允许注册。实际运营先落实成人核验、服务说明、账户恢复、注册入口安全和审计。 |
 | `SURE_BASE_URL`、`SURE_CREDENTIAL_KEY_BASE64` | 固定的已授权 Sure origin 和 32 字节密码学随机加密密钥，逐成员连接。设置后仍需在设置里核实本人凭证。 |
 | `SURE_WRITE_ENABLED` | 默认为关闭。隔离实例上验证实际认证、账户权限、幂等回读、并发、余额水位后，才为该实例开启。 |
+| `CHICKEN_EGG_ASYNC_SURE` | 设为 1 使用后台确认。须同时配置已批准的 Sure 连接和写入权限。原任务在关闭派发后仍可读。 |
+| `CHICKEN_EGG_ARTIFACT_KEY_BASE64` | 独立 32 字节随机密钥。配置后开放本人同意的原件暂存，服务和独立 Worker 使用同一密钥。下载需当前会话及短时凭证。 |
+| `CHICKEN_EGG_PUBLIC_FACTS_FILE` | 可选的经人工复核 JSON 目录，包含 `products`、`sources`、`facts`。未配置时无公开型号可查，现金试算可用。接入外部查询还须通过实例显式注入批准的查询端与原文验证端。 |
 | `DEEPSEEK_MEDIA_APPROVED`、`DEEPSEEK_API_KEY` | 默认为手工核对模式。按资料处理协议批准供应商，并取得成员对单份材料的同意后可开启。系统限额为每户每天 6 次尝试，并记录结果未知的请求。 |
 | `COMMERCE_FIXTURE_ENABLED`、`COMMERCE_FIXTURE_SECRET` | 合成商业闭环。只能在本机演练配置启用。测试不使用支付网络与真实资金。 |
 
-默认启动脚本不启用付款、外部通知、市场事件源、机构合作或公开应用入驻。商业代码接受由运行环境提供的批准方案、版本化报价和提供方签名契约。每个真实渠道须完成对应凭证和契约验收后，在应用组装时用受控配置传入。
+默认启动脚本不启用付款、外部通知、市场事件源、机构合作或公开应用入驻。 站外提醒还需要获准的发送端、可信的本人订阅绑定和撤回入口。产品服务与独立 Worker 支持注入外部通知配置。默认服务没有外发权限。同一事项可分别显示站内处理和站外受理状态。商业代码接受由运行环境提供的批准方案、版本化报价和提供方签名契约。每个真实渠道须完成对应凭证和契约验收后，在应用组装时用受控配置传入。
 
 ## 关键接口与失效状态
 
@@ -24,9 +27,12 @@
 | --- | --- | --- |
 | 本人进入和选择账户 | `/v1/auth/session`、`/v1/home`、`/v1/account-grants` | 可见范围按当前成员和账户授予判定。撤回后旧预览、游戏衍生数据、导出和报告接口重新校验。 |
 | 演练带回 | `/v1/bridge-previews` 与同资源确认 | 记录预览号和来源。旧金额或授权变化要求重新预览，同一意图幂等确认。 |
-| 核实入账 | `/v1/drafts/:id/confirm` | 成功返回同一凭证。Sure 写入中断先从原来源编号查询，保持待核对，重复确认不得创建第二条流水。 |
+| 核实入账 | `/v1/drafts/:id/confirm` | 本地确认返回回执。启用异步 Sure 时先回原任务和 202，经账户授权、原地址、租约及逐笔详情核验才形成回执。原账交易已核和余额已校准分别显示。 |
 | 站内提醒 | `/v1/mandates`、`/v1/inbox`、`/v1/reminder-preferences` | 同一到期或回访事项合并授权。晚到的已读回执不能覆盖办结。偏好按本人、用途和上海时区生效。 |
+| 站外回执 | `/v1/notifications/:id/external` | 渠道待派发、受理、拒绝和结果未知分别回读。重复工作进程不重发，响应未知后保留原编号。 |
 | 账单和余额 | `/v1/intakes`、`/v1/accounts/:id/balance-calibrations` | 支持 CSV、TSV 和已结算 JSON；单份 25 MB、最多 2,500 行。预览及匹配不写正式账。余额依据保留测量日、时刻及已覆盖凭证。 |
+| 原件暂存 | `/v1/artifacts`、`/v1/artifacts/:id/download-token`、`/v1/artifacts/:id/download` | 选留原件时加密保存。下载带 `X-Artifact-Token`，签发和下载两次校验权限。删除与过期保留最小状态，不清除已核实账务。 |
+| 购前查证 | `/v1/public-product-evidence/options`、`/v1/public-product-evidence/lookup` | 只接明确的型号编号、适用地区和主题。查证不受理用户账务说明、金额、账户或链接。 |
 | 报告与隐私 | `/v1/reports/:id`、`/v1/exports/:id/download`、`/v1/privacy/erasure-requests/:id` | 报告与 10 分钟导出重新核对授权，删除回执分开列出当前数据与历史备份。 |
 | 受控岗位 | `/v1/tasks/dispatch`、`/v1/tasks/:id/events?after=` | 冻结相对日期，按当前范围读取，输出待核对或已完成步骤。读写权限仍由真实工作台控制。 |
 | 订阅与机构 | `/v1/offers`、`/v1/orders`、`/v1/entitlements` | 订单状态由签名回调核对。报价版本、金额和退款上限不一致时拒绝处理。 |

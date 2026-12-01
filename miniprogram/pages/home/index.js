@@ -22,6 +22,7 @@ Page({
     });
   },
   doLogin() { enter("/pages/login/index"); },
+  intake() { enter("/pages/intake/index"); },
   play() { enter("/pages/game/index"); },
   shortcut(event) { enter("/pages/finance/index?view=" + event.currentTarget.dataset.view); },
   boot() {

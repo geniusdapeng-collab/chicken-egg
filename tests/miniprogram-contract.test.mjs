@@ -20,7 +20,7 @@ test("微信开发配置没有项目凭据，开发回环与发布来源隔离�
   assert.equal(config.setting.urlCheck, true);
   assert.equal(requestContract.platformOrigin(false), "http://127.0.0.1:4180");
   assert.equal(requestContract.platformOrigin(true), "");
-  assert.equal(app.pages.length, 5);
+  assert.equal(app.pages.length, 6);
   for (const page of app.pages) {
     const template = await file(page + ".wxml");
     const logic = await file(page + ".js");
@@ -31,7 +31,7 @@ test("微信开发配置没有项目凭据，开发回环与发布来源隔离�
     assert.doesNotMatch(template, /wx:if="\{\{false\}\}"|待实现/);
   }
   assert.deepEqual((await readdir(fileURLToPath(new URL("pages/", root)))).sort(),
-    ["drill", "finance", "game", "home", "login"]);
+    ["drill", "finance", "game", "home", "intake", "login"]);
 });
 
 test("请求持有当前产品会话，无持久化且不访问其它域", async () => {

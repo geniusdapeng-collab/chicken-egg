@@ -211,3 +211,103 @@ test("T22: overlapping mandates keep one due card and late acknowledgements cann
   assert.deepEqual(app.worker.tick(), { emitted: 0, failures: [] });
   assert.deepEqual((await request("/v1/inbox")).result.items, []);
 });
+
+test("owner archives, references and erases a private statement while one confirmed receipt survives", async (t) => {
+  const app = await system({ artifactConfig: { encryptionKey: Buffer.alloc(32, 2) } });
+  t.after(() => app.close());
+  const owner = browser(app.url);
+  const other = browser(app.url);
+  const cash = await account(owner, "original-owner@example.test");
+  await account(other, "original-other@example.test");
+  const text = "date,amount,kind,description,source_id\n2026-12-01,1,expense,合成原件,synthetic-artifact-01";
+  const fields = { kind: "statement", accountId: cash.id, content: Buffer.from(text).toString("base64"),
+    mime: "text/csv", retentionDays: 1, consent: true };
+  const archived = await owner("/v1/artifacts", fields, "POST", "archive-stable-key");
+  assert.equal(archived.status, 201);
+  assert.equal(archived.result.state, "available");
+  const endpoint = "/v1/artifacts/" + archived.result.id;
+  assert.equal((await other(endpoint)).status, 404);
+  const permission = await owner(endpoint + "/download-token", {});
+  assert.equal((await owner(endpoint + "/download")).status, 403);
+  assert.equal((await other(endpoint + "/download", undefined, "GET", undefined, { "X-Artifact-Token": permission.result.token })).status, 404);
+  const ownDownload = await owner(endpoint + "/download", undefined, "GET", undefined, { "X-Artifact-Token": permission.result.token });
+  assert.equal(ownDownload.status, 200);
+  assert.equal(ownDownload.result, text);
+  const { result: intake } = await owner("/v1/intakes", { type: "statement", accountId: cash.id, artifactId: archived.result.id });
+  assert.equal(intake.rows[0].state, "ready");
+  const { result: { drafts: [{ draft }] } } = await owner("/v1/intakes/" + intake.id + "/drafts", { ids: [intake.rows[0].id] });
+  assert.equal(draft.fields.artifactId, archived.result.id);
+  const { result: paid } = await owner("/v1/drafts/" + draft.id + "/confirm", { version: draft.version, confirmDigest: draft.confirmDigest });
+  const { result: exportTask } = await owner("/v1/exports", {});
+  assert.equal((await owner(exportTask.downloadUrl)).result.personal.originals[0].id, archived.result.id);
+  const erased = await owner("/v1/privacy/erasure-requests", { scope: "artifacts" });
+  assert.equal(erased.result.removed, 1);
+  assert.equal((await owner(endpoint + "/download", undefined, "GET", undefined, { "X-Artifact-Token": permission.result.token })).status, 410);
+  assert.equal((await owner("/v1/artifacts", fields, "POST", "archive-stable-key")).result.state, "erased");
+  assert.equal((await owner("/v1/transactions/" + paid.receiptId)).result.artifactId, archived.result.id);
+});
+
+test("temporary cash comparison stays separate and public references accept only explicit model fields", async (t) => {
+  const calls = [];
+  const app = await system({ publicEvidenceConfig: {
+    products: [{ id: "demo-cooker", product: "合成电饭锅", model: "TEST-ONE", locales: ["zh-CN"], topics: ["warranty"] }],
+    sources: [{ id: "maker", publisher: "合成制造商", type: "manufacturer", origin: "https://example.test", pathPrefixes: ["/docs/"] }],
+    facts: [{ id: "note", productId: "demo-cooker", locale: "zh-CN", topic: "warranty", sourceId: "maker", title: "测试说明",
+      url: "https://example.test/docs/warranty", accessedAt: "2026-12-01T01:00:00Z", claim: "合成保修条款" }],
+    provider: async (fields) => { calls.push(fields); return []; },
+    verifyLink: async () => { throw new Error("没有动态链接"); },
+  } });
+  t.after(() => app.close());
+  const request = browser(app.url);
+  const cash = await account(request, "public-facts@example.test", 420000);
+  await request("/v1/plans", { description: "私有计划", amountMinor: 20000, date: "2026-12-01", kind: "expense" });
+  const sample = await request("/v1/scenarios", { accountIds: [], openingMinor: 0, days: 14,
+    expenses: [{ date: "2026-12-01", description: "合成必付", amountMinor: 100, mandatory: true }] });
+  assert.equal(sample.result.baseline.openingMinor, 0);
+  assert.equal(sample.result.scenario.minimumMinor, -100);
+  assert.deepEqual(sample.result.scenario.days[0].events.map(({ description }) => description), ["合成必付"]);
+  assert.equal((await request("/v1/balances")).result.totalAvailableMinor, 420000);
+  assert.equal((await request("/v1/decision-cards", { purpose: "care" })).result.step, "direct");
+  const query = { productId: "demo-cooker", topic: "warranty", locale: "zh-CN" };
+  assert.equal((await request("/v1/public-product-evidence/lookup", { ...query, accountId: cash.id })).status, 422);
+  assert.equal(calls.length, 0);
+  assert.equal((await request("/v1/public-product-evidence/lookup", query)).result.evidence[0].model, "TEST-ONE");
+  assert.deepEqual(calls, [{ product: "合成电饭锅", model: "TEST-ONE", topic: "warranty", locale: "zh-CN" }]);
+});
+
+test("an approved external notifier preserves consent, payload minimization and a local delivery receipt", async (t) => {
+  let ownerId;
+  const outbound = [];
+  const app = await system({ externalNotificationConfig: {
+    provider: { approved: true, singleUse: true, async send(message) {
+      outbound.push(message);
+      return { status: "accepted", receiptId: "approved-fixture-receipt" };
+    } },
+    bindingFor(actor) {
+      if (actor !== ownerId) return null;
+      return { actor, channel: "wechat_subscription", id: "fixture-binding", version: 1, recipient: "fixture-recipient",
+        expiresAt: "2026-12-02T00:00:00Z", consented: true, consentId: "approved-fixture-proof" };
+    },
+  } });
+  t.after(() => app.close());
+  const request = browser(app.url);
+  const other = browser(app.url);
+  const cash = await account(request, "notice-owner@example.test");
+  ownerId = cash.ownerId;
+  await account(other, "notice-stranger@example.test");
+  await request("/v1/plans", { accountId: cash.id, description: "这条家庭信息不能发出", amountMinor: 92000,
+    date: "2026-12-01", kind: "expense", mandatory: true });
+  await request("/v1/mandates", { accountIds: [cash.id], purposes: ["due"], expiresOn: "2026-12-03", schedule: "09:00" });
+  assert.deepEqual(app.worker.tick(), { emitted: 1, failures: [] });
+  const [{ id }] = (await request("/v1/inbox")).result.items;
+  assert.equal((await app.externalNotifications.tick()).queued, 0);
+  const preference = await request("/v1/reminder-preferences", { expected_version: 0, channels: ["in_app", "wechat_subscription"] }, "PUT");
+  assert.equal(preference.status, 200);
+  await app.externalNotifications.tick();
+  await app.externalNotifications.tick();
+  assert.equal(outbound.length, 1);
+  assert.deepEqual(Object.keys(outbound[0]).sort(), ["message", "path", "recipient", "requestId"]);
+  assert.doesNotMatch(JSON.stringify(outbound[0]), /家庭信息|92000|fixture-binding/u);
+  assert.equal((await request("/v1/notifications/" + id)).result.external.state, "accepted");
+  assert.equal((await other("/v1/notifications/" + id + "/external")).result.delivery, null);
+});

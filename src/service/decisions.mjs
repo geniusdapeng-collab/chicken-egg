@@ -20,11 +20,11 @@ export function createDecisions(store, finance, assistant, { clock = () => new D
   function evaluate(actor, fields) {
     const { accountId, amountMinor, date, purpose, description } = fields;
     check(purposes.has(purpose), 422, "invalid_use", "请选择开支用途");
-    authorized(accountId, actor);
     if (purpose === "unknown") return { step: "clarify", question: "这笔钱是必需照护、生活必付，还是一项可先比较的选择？" };
     if (purpose === "care" || purpose === "essential") {
       return { step: "direct", role: null, message: "按需要直接处理。方便时可以补记实付。", url: "/finance#care" };
     }
+    authorized(accountId, actor);
     const fieldsChecked = { accountId, amountMinor: minorAmount(amountMinor, "预计金额"), date: businessDate(date),
       purpose, description: requiredText(description, "事项", 160) };
     check(fieldsChecked.date >= localDay(clock()), 422, "purchase_in_past", "已发生的付款请走草稿核对");
@@ -46,11 +46,11 @@ export function createDecisions(store, finance, assistant, { clock = () => new D
     consider(actor, fields, key) {
       const calculated = evaluate(actor, fields);
       if (calculated.step !== "consider") return calculated;
-      return store.once(actor, "consider:" + key, fields, () => {
+      const reference = store.once(actor, "consider:" + key, fields, () => {
         const item = { id: randomUUID(), ...calculated.checked, version: 1, step: "consider", createdAt: clock().toISOString() };
-        store.put("decision-cards", actor, item.id, item);
-        return { ...item, ...calculated };
+        return store.put("decision-cards", actor, item.id, item).id;
       });
+      return { ...owned(actor, typeof reference === "string" ? reference : reference.id), ...calculated };
     },
     get(actor, cardId) { return owned(actor, cardId); },
     choose(actor, cardId, input, key) {

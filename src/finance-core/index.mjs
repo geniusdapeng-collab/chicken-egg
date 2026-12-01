@@ -354,12 +354,28 @@ export class FinanceService {
   #post(state, actor, draft, now, date, remoteReceipt) {
     const row = ledger.postDraft(state, actor, draft, now, date);
     const originalDraft = row.id === draft.receiptId;
+    if (remoteReceipt && row.remoteReceipt && row.remoteReceipt.id !== remoteReceipt.id) {
+      fail("sure_receipt_conflict", "本地与原账凭证不一致，需人工核对", 409);
+    }
     if (remoteReceipt && !originalDraft && !row.remoteReceipt) {
       row.remoteReceipt = { id: opaque(remoteReceipt.id), entryId: optionalText(remoteReceipt.entryId, "原账分录编号", 160) };
     }
     goals.createEgg(state, row);
     if (draft.fields.planId) planning.attachReceipt(state, actor, draft.fields.planId, row.id, now);
     return row;
+  }
+
+  confirmationSource(actor, input) {
+    return this.#current(actor, false, (state, now) => {
+      const { draft, account, confirmDigest } = this.#confirmAccess(state, actor, input, now);
+      if (input.key) {
+        const prior = state.requests.find((row) => row.actor === actor && row.action === "prepare-confirmation" && row.key === input.key);
+        if (prior && prior.hash !== digest({ draftId: draft.id, confirmDigest })) {
+          fail("idempotency_conflict", "相同确认编号已用于其他内容", 409);
+        }
+      }
+      return account.source;
+    });
   }
 
   prepareConfirmation(actor, input) {
@@ -402,6 +418,9 @@ export class FinanceService {
         return row.id;
       });
       const row = ledger.receiptFor(state, actor, reference, now, "confirm");
+      if (input.remoteReceipt && row.remoteReceipt?.id !== input.remoteReceipt.id) {
+        fail("sure_receipt_conflict", "本地与原账凭证不一致，需人工核对", 409);
+      }
       const transaction = ledger.receiptView(state, actor, row, now, new Set(row.legs.filter((leg) => ledger.can(state, actor, entity(state.accounts, leg.accountId), "confirm", now)).map((leg) => leg.accountId)));
       return { id: row.id, receiptId: row.id, transaction, draft: draftView(draft), status: "posted" };
     }, true);

@@ -57,7 +57,7 @@ function permissionMissing(error) {
   return error.status === 403 || error.status === 404;
 }
 
-export function createPrivacyLifecycle({ store, finance, clock = () => new Date() }) {
+export function createPrivacyLifecycle({ store, finance, artifacts, clock = () => new Date() }) {
   function read(namespace, actor, id) {
     const who = ownerId(actor);
     const row = typeof id === "string" && identifier.test(id) ? store.get(namespace, who, id) : null;
@@ -177,6 +177,7 @@ export function createPrivacyLifecycle({ store, finance, clock = () => new Date(
       conversations: store.list("conversations", actor).map(({ id, version, turns }) => ({ id, version,
         turns: turns.map((turn) => fields(turn, ["id", "raw"])) })),
       tasks: store.list("harness-tasks", actor).map((row) => ({ ...fields(row, ["id", "version", "createdAt", "status"]), text: row.input.text })),
+      originals: artifacts?.list(actor).filter((row) => !row.accountId || statementScope.has(row.accountId)) ?? [],
       statementPreviews: store.list("statements", actor).filter((row) => !row.accountId || statementScope.has(row.accountId))
         .map((row) => fields(row, ["id", "createdAt", "accountId", "format", "rows", "totals"])),
       simulationSaves: store.list("simulation-saves", actor), gameRuns,
@@ -218,7 +219,7 @@ export function createPrivacyLifecycle({ store, finance, clock = () => new Date(
     requestErasure(actor, input, key) {
       const who = ownerId(actor);
       const scope = input?.scope;
-      check(validFields(input, ["scope"]) && typeof scope === "string" && Object.hasOwn(eraseRules, scope),
+      check(validFields(input, ["scope"]) && typeof scope === "string" && (Object.hasOwn(eraseRules, scope) || (scope === "artifacts" && artifacts)),
         422, "unsupported_erasure_scope", "请选择本人的演练、记忆、对话或账单预览资料");
       return store.once(who, "privacy-erasure:" + requestKey(key), { scope }, () => {
         const rule = eraseRules[scope];
@@ -227,7 +228,8 @@ export function createPrivacyLifecycle({ store, finance, clock = () => new Date(
             store.put("deleted-simulation-saves", who, id, { id });
           }
         }
-        const completed = rule.records.map((namespace) => ({ namespace, removed: store.clear(namespace, who) }));
+        const completed = scope === "artifacts" ? [{ namespace: "private-artifacts", removed: artifacts.eraseAll(who).length }] :
+          rule.records.map((namespace) => ({ namespace, removed: store.clear(namespace, who) }));
         if (scope === "memories") store.scrubLegacyMemoryResponses(who);
           const removed = completed.reduce((total, row) => total + row.removed, 0);
         const receipt = { id: randomUUID(), scope, removed, state: "complete_locally", completed,

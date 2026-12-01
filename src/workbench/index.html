@@ -75,7 +75,9 @@
         <div id="assistant-outcome"></div>
         <form id="task-read"><label>已办事项的任务编号<input name="id" maxlength="120" required></label><button>查看原任务</button></form>
         <details><summary>识别截图或录音</summary>
-          <form id="media"><label>经你遮挡的图片或不超过 20 秒的 PCM WAV<input name="file" type="file" accept="image/png,image/jpeg,image/webp,audio/wav" required></label><label class="check"><input name="consent" type="checkbox" required> 同意把这一份材料提交给识别服务</label><button>识别并查看文字</button></form>
+          <form id="media"><label>经你遮挡的图片或不超过 20 秒的 PCM WAV<input name="file" type="file" accept="image/png,image/jpeg,image/webp,audio/wav" required></label><label class="check"><input name="consent" type="checkbox" required> 同意把这一份材料提交给识别服务</label>
+            <fieldset id="media-retention" hidden disabled><legend>资料留存</legend><label class="check"><input name="retain" type="checkbox"> 在本人空间另留原件 7 天</label></fieldset>
+            <button>识别并查看文字</button></form>
         </details>
         <form id="draft">
           <h3>新建可修改草稿</h3>
@@ -93,7 +95,10 @@
         <details><summary>导入账单</summary>
           <form id="statement"><label>账户<select name="accountId" data-accounts required></select></label>
           <label>格式<select name="format"><option value="auto">识别已支持的格式</option><option value="chicken-egg-booked-json-v1">已结算账单（带版本 JSON）</option><option value="chicken-egg-csv-v1">CSV（date,amount,kind,description,source_id）</option><option value="chicken-egg-tsv-cn-v1">制表符账单（日期、金额、类型、说明、凭证号）</option></select></label>
-          <label>文件<input name="file" type="file" accept=".csv,.tsv,.json,text/plain,application/json" required></label><button>预览各行</button></form>
+          <label>文件<input name="file" type="file" accept=".csv,.tsv,.json,text/plain,application/json" required></label>
+          <fieldset id="statement-retention" hidden disabled><legend>原件留存</legend><label class="check"><input name="retain" type="checkbox"> 同意在本人空间暂存账单原件</label>
+            <label>留存时间<select name="retentionDays"><option value="">选择期限</option><option value="1">1 天</option><option value="7">7 天</option><option value="30">30 天</option></select></label>
+          </fieldset><button>预览各行</button></form>
           <div id="statement-results"></div>
         </details>
         <div id="draft-list" aria-live="polite"></div>
@@ -126,7 +131,17 @@
           <label>已有计划需要延期时选择<select name="planId" id="forecast-plans"><option value="">不延后</option></select></label>
           <label>新计划日期<input name="delayedDate" type="date"></label><button>查看现金走势</button>
         </form>
-        <div id="forecast-result"></div>
+        <details><summary>暂不接账户，用三项自填资料试算</summary>
+          <form id="temporary-forecast">
+            <label>余额（元，空白表示待核）<input name="opening" type="number" step="0.01"></label>
+            <label>下一笔收入（元）<input name="income" type="number" min="0" step="0.01"></label>
+            <label>预计到账日<input name="incomeDate" type="date"></label>
+            <label>下一笔必付（元）<input name="bill" type="number" min="0.01" step="0.01"></label>
+            <label>到期日<input name="billDate" type="date"></label>
+            <button>只生成这张试算</button>
+          </form>
+        </details>
+        <div id="forecast-basis"></div><div id="forecast-result"></div>
       </section>
       <section id="bridge" data-panel hidden>
         <h2>带回一个决定</h2>
@@ -144,13 +159,24 @@
         <h2>打算怎么做</h2>
         <details><summary>花之前，先核对一下</summary>
           <form id="decision">
-            <label>事项<input name="description" required maxlength="160"></label>
             <label>用途<select name="purpose"><option value="unknown">还没想清</option><option value="discretionary">可先比较的购买</option><option value="essential">必要开支</option><option value="care">照护</option></select></label>
-            <label>账户<select name="accountId" data-accounts required></select></label>
-            <label>金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
-            <label>准备哪天花<input name="date" type="date" data-today required></label>
+            <fieldset id="discretionary-fields" hidden disabled><legend>购前比较</legend>
+              <label>事项<input name="description" required maxlength="160"></label>
+              <label>账户<select name="accountId" data-accounts required></select></label>
+              <label>金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+              <label>准备哪天花<input name="date" type="date" data-today required></label>
+            </fieldset>
             <button>核对账上影响</button>
           </form><div id="decision-result"></div>
+          <div id="public-proof" hidden>
+            <form id="public-lookup">
+              <label>查证目录中的具体型号<select name="productId" required></select></label>
+              <label>适用地区<select name="locale" required></select></label>
+              <label>查证项目<select name="topic" required></select></label>
+              <button>核对公开资料</button>
+            </form>
+            <div id="public-proof-result" aria-live="polite"></div>
+          </div>
         </details>
         <form id="plan">
           <label>事项<input name="description" maxlength="160" required></label>
@@ -245,6 +271,7 @@
           <form id="reminder-prefs">
             <input name="version" type="hidden">
             <label class="check"><input name="inApp" type="checkbox"> 在站内生成提醒</label>
+            <label id="reminder-wechat" class="check" hidden><input name="wechat" type="checkbox" disabled> 使用本人已授权的微信订阅</label>
             <label>重复提醒频率<select name="frequency"><option value="as_due">按事项和委托</option><option value="daily">每类每日一次</option><option value="weekly">每类每周一次</option></select></label>
             <label>安静开始（上海时间）<input type="time" name="quietStart"></label><label>安静结束<input type="time" name="quietEnd"></label>
             <button>保存提醒偏好</button>
@@ -272,7 +299,8 @@
           <form id="sure"><label>本人 Sure API 密钥<input name="apiKey" type="password" autocomplete="off" required></label><button>核验连接</button></form>
           <div id="sure-accounts"></div>
         </details>
-        <form id="data-controls"><label>资料操作<select name="operation"><option value="export">下载本人及获准资料</option><option value="simulation">清除云端模拟存档</option><option value="memories">清除偏好</option><option value="conversations">清除会话</option><option value="statements">清除导入预览</option></select></label><button>查看或按选定范围处理</button></form><div id="privacy-receipt"></div>
+        <form id="data-controls"><label>资料操作<select name="operation"><option value="export">下载本人及获准资料</option><option value="simulation">清除云端模拟存档</option><option value="memories">清除偏好</option><option value="conversations">清除会话</option><option value="statements">清除导入预览</option><option id="clear-originals" value="artifacts" hidden disabled>清除暂存原件</option></select></label><button>查看或按选定范围处理</button></form><div id="privacy-receipt"></div>
+        <details id="private-originals" hidden><summary>暂存原件</summary><div id="originals-list"></div></details>
         <details id="pilot-settings" hidden><summary>家庭使用试点</summary>
           <p>试点汇总记录经你同意的流程和核对结果。可随时撤回。</p>
           <form id="pilot-consent"><label class="check"><input name="enabled" type="checkbox"> 同意参加匿名统计</label><button>保存试点同意</button></form>

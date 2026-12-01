@@ -3,6 +3,8 @@ import { businessDate, check, minorAmount, requiredText, ServiceError } from "./
 import { digest } from "./store.mjs";
 
 const scope = "chicken_egg";
+const reservations = "sure-source-outbox";
+const actorOutbox = "sure-outbox";
 const maxPages = 100;
 const identifier = /^[a-zA-Z0-9_-]{1,110}$/;
 
@@ -42,8 +44,9 @@ function decimalOf(amountMinor) {
 }
 
 function expectedReceipt(tx, spec) {
+  check(tx && typeof tx === "object", 503, "sure_unreadable", "Sure 回执无法读取，保留待核对");
   const receipt = txFields(tx);
-  check(typeof receipt.id === "string" && receipt.id && receipt.accountId === spec.account_id &&
+  check(typeof receipt.id === "string" && identifier.test(receipt.id) && receipt.accountId === spec.account_id &&
     receipt.currency === "CNY" && receipt.date === spec.date && receipt.externalId === spec.external_id &&
     receipt.source === spec.source && receipt.name === spec.name &&
     receipt.signedMinor === (spec.nature === "expense" ? -1 : 1) * spec.minor,
@@ -56,6 +59,7 @@ export function createSure(store, {
 } = {}) {
   if (!origin) return null;
   const base = trustedBase(origin);
+  const instance = digest({ origin: base });
   const key = Buffer.from(encryptionKey || "", "base64");
   if (key.length !== 32) throw new Error("SURE_CREDENTIAL_KEY_BASE64 需要 32 字节随机密钥");
 
@@ -88,9 +92,13 @@ export function createSure(store, {
     }
   }
 
-  function connection(user) {
+  function connectionRecord(user) {
     const record = store.get("sure", user, "connection");
     check(record && record.base === base, 409, "sure_not_connected", "请先连接本人的 Sure 账本");
+    return record;
+  }
+
+  function connection(user, record = connectionRecord(user)) {
     try {
       return unseal(key, user, record.sealedKey);
     } catch {
@@ -112,8 +120,9 @@ export function createSure(store, {
     throw new ServiceError(503, "sure_page_limit", "Sure 账户分页超过核对范围");
   }
 
-  async function prior(apiKey, spec) {
+  async function prior(apiKey, spec, beforeRead) {
     for (let page = 1; page <= maxPages; page += 1) {
+      beforeRead();
       const data = await call(apiKey, "transactions", {
         account_id: spec.account_id, start_date: spec.date, end_date: spec.date, page, per_page: 100,
       });
@@ -123,6 +132,20 @@ export function createSure(store, {
       if (page >= (data.pagination?.total_pages ?? 1)) return null;
     }
     throw new ServiceError(503, "sure_page_limit", "无法完整核对 Sure 流水分页");
+  }
+
+  function legacyReservation(account, sourceKey) {
+    let matched;
+    for (const actor of store.owners(actorOutbox)) {
+      const externalId = digest({ user: actor, account, sourceKey });
+      const prior = store.get(actorOutbox, actor, externalId);
+      if (!prior) continue;
+      // Legacy rows had no origin column. Require a current local binding to prove the old scope.
+      const origins = new Set(store.list("sure-bindings", actor).filter((row) => row.sureAccountId === account).map((row) => row.base));
+      check(origins.size === 1 && origins.has(base) && !matched, 409, "sure_receipt_conflict", "原账旧编号或连接范围不明确，需人工核对");
+      matched = { ...prior, externalId };
+    }
+    return matched;
   }
 
   return {
@@ -148,50 +171,102 @@ export function createSure(store, {
       return account;
     },
 
-    async writeConfirmed(user, draft) {
-      check(writeEnabled, 403, "sure_write_closed", "当前环境的 Sure 写入未开启");
+    async writeConfirmed(user, draft, { beforeWrite, beforeRead, expectedRemoteAccountId, readOnly = false, verifyDetail = false } = {}) {
+      check(writeEnabled || readOnly, 403, "sure_write_closed", "当前环境的 Sure 写入未开启");
       const binding = store.get("sure-bindings", user, draft.accountId);
       check(binding && binding.base === base, 422, "sure_account_unbound", "请先匹配个人的 Sure 账户");
-      const apiKey = connection(user);
+      check(!expectedRemoteAccountId || expectedRemoteAccountId === binding.sureAccountId,
+        409, "sure_binding_changed", "原账账户连接已变化，请按原任务核对");
+      const credential = connectionRecord(user);
+      const credentialFingerprint = digest(credential.sealedKey);
+      const apiKey = connection(user, credential);
       const amountMinor = minorAmount(draft.amountMinor, "金额");
       const date = businessDate(draft.date);
       check(["expense", "income", "yield", "interest", "dividend", "refund"].includes(draft.kind),
         422, "sure_kind_unsupported", "此类流水应使用 Sure 的原账确认入口");
-      const external_id = digest({ user, sourceKey: draft.sourceKey || draft.id, account: binding.sureAccountId });
-      const spec = {
+      const sourceKey = requiredText(draft.sourceKey || draft.id, "来源业务编号", 180);
+      const sourceId = digest({ account: binding.sureAccountId, sourceKey });
+      const fields = {
         account_id: binding.sureAccountId, date, amount: decimalOf(amountMinor), minor: amountMinor,
-        name: requiredText(draft.description, "事项"), currency: "CNY", source: scope, external_id,
+        name: requiredText(draft.description, "事项"), currency: "CNY", source: scope,
         nature: draft.kind === "expense" ? "expense" : "income",
       };
-      const fingerprint = digest(spec);
-      const reservation = store.transaction(() => {
-        const found = store.get("sure-outbox", user, external_id);
+      const { reservation, hadPrior } = store.transaction(() => {
+        const found = store.get(reservations, instance, sourceId) ?? legacyReservation(fields.account_id, sourceKey);
+        const externalId = found?.externalId ?? sourceId;
+        const fingerprint = digest({ ...fields, external_id: externalId });
         check(!found || found.fingerprint === fingerprint, 409, "sure_payload_changed", "相同流水来源的确认金额或描述已更改");
-        if (found?.receipt) return found;
-        if (found && found.leaseUntil > clock()) throw new ServiceError(409, "sure_pending", "原确认正在核对，请使用相同编号重试");
-        const generation = (found?.generation || 0) + 1;
-        return store.put("sure-outbox", user, external_id, { id: external_id, fingerprint, generation,
-          leaseUntil: clock() + 45_000, state: "reconciling" });
+        const now = clock();
+        if (found?.leaseUntil > now) throw new ServiceError(409, "sure_pending", "原确认正在核对，请使用相同编号重试");
+        const record = { id: sourceId, externalId, fingerprint, generation: (found?.generation || 0) + 1,
+          leaseUntil: now + 45_000, state: "reconciling", candidateId: found?.candidateId ?? found?.receipt?.id ?? null };
+        return { reservation: store.put(reservations, instance, sourceId, record), hadPrior: !!found };
       });
-      if (reservation.receipt) return reservation.receipt;
-      try {
-        let receipt = await prior(apiKey, spec);
-        if (!receipt) {
-          const { minor, ...transaction } = spec;
-          const result = await call(apiKey, "transactions", null, { transaction });
-          receipt = expectedReceipt(result, spec);
-        }
+      const spec = { ...fields, external_id: reservation.externalId };
+      const metadata = Object.freeze({ remoteAccountId: spec.account_id, businessDate: spec.date, externalId: spec.external_id,
+        source: scope, generation: reservation.generation });
+      function validateLeaseAndBinding() {
+        const active = store.get(reservations, instance, sourceId);
+        check(active?.generation === reservation.generation && active.leaseUntil > clock(),
+          409, "sure_attempt_replaced", "凭证正在由更新的任务核对");
+        const currentBinding = store.get("sure-bindings", user, draft.accountId);
+        check(currentBinding?.base === base && currentBinding.sureAccountId === spec.account_id,
+          409, "sure_binding_changed", "原账账户连接已变化，请按原任务核对");
+        const currentCredential = connectionRecord(user);
+        check(digest(currentCredential.sealedKey) === credentialFingerprint,
+          409, "sure_connection_changed", "原账凭证已变化，请按原任务核对");
+        return active;
+      }
+      function beforeNetwork(hook) {
+        validateLeaseAndBinding();
+        const result = hook?.(metadata);
+        check(typeof result?.then !== "function", 500, "sure_async_guard", "账务权限检查须在派发前完成");
+        validateLeaseAndBinding();
+      }
+      function update(patch) {
         store.transaction(() => {
-          const current = store.get("sure-outbox", user, external_id);
-          check(current.generation === reservation.generation, 409, "sure_attempt_replaced", "凭证正在由更新的任务核对");
-          store.put("sure-outbox", user, external_id, { ...current, leaseUntil: 0, state: "verified", receipt });
+          const active = validateLeaseAndBinding();
+          store.put(reservations, instance, sourceId, { ...active, ...patch });
         });
+      }
+      async function detail(id) {
+        check(typeof id === "string" && identifier.test(id), 409, "sure_receipt_conflict", "原账凭证编号需人工核对");
+        beforeNetwork(beforeRead);
+        const receipt = expectedReceipt(await call(apiKey, "transactions/" + encodeURIComponent(id)), spec);
+        check(receipt.id === id, 409, "sure_receipt_conflict", "原账返回的交易编号与指定回执不一致");
         return receipt;
+      }
+      try {
+        let receipt;
+        // A prior actor's cached receipt never grants access to a different actor.
+        if (reservation.candidateId) {
+          receipt = await detail(reservation.candidateId);
+        } else {
+          receipt = await prior(apiKey, spec, () => beforeNetwork(beforeRead));
+          if (!receipt && !readOnly) {
+            beforeNetwork(beforeWrite);
+            const { minor, ...transaction } = spec;
+            receipt = expectedReceipt(await call(apiKey, "transactions", null, { transaction }), spec);
+          }
+          if (receipt && verifyDetail) {
+            update({ candidateId: receipt.id });
+            receipt = await detail(receipt.id);
+          }
+        }
+        if (!receipt && readOnly && !hadPrior) {
+          store.transaction(() => {
+            validateLeaseAndBinding();
+            store.remove(reservations, instance, sourceId);
+          });
+        } else {
+          update(receipt ? { leaseUntil: 0, state: "verified", candidateId: receipt.id } : { leaseUntil: 0, state: "reconciling" });
+        }
+        return receipt ?? null;
       } catch (error) {
         store.transaction(() => {
-          const current = store.get("sure-outbox", user, external_id);
+          const current = store.get(reservations, instance, sourceId);
           if (current?.generation === reservation.generation) {
-            store.put("sure-outbox", user, external_id, { ...current, leaseUntil: 0, state: "reconciling" });
+            store.put(reservations, instance, sourceId, { ...current, leaseUntil: 0, state: "reconciling" });
           }
         });
         throw error;
