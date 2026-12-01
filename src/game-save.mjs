@@ -139,6 +139,14 @@ export function chooseInSave(save, choiceId, optionId) {
   if (["F01", "F02", "F04"].includes(next.cardId) && ["settled", "shortfall"].includes(next.status)) {
     result = stamp(result, "family");
   }
+  if (next.cardId === "Y01" && choiceId === "coat" && optionId === "reserve" && next.status === "settled") {
+    const minor = Math.min(next.input.goalMinor ?? 0, next.balanceMinor ?? 0);
+    if (minor > 0) {
+      // The same choice on two devices retains one allocation per simulation branch.
+      const entry = { id: active.id, runId: group.id, branchId: active.id, minor };
+      result = update(result, { allocations: [...result.allocations, entry] });
+    }
+  }
   return result;
 }
 
@@ -235,8 +243,10 @@ export function mergeSaves(remote, local) {
     activeId: remote.activeId ?? local.activeId, stamps: [...new Set([...remote.stamps, ...local.stamps])] };
   const allocations = new Map(remote.allocations.map((item) => [item.id, item]));
   for (const source of local.allocations) {
-    if (allocations.has(source.id)) continue;
-    const item = { ...source, branchId: branchMap.get(source.branchId) ?? source.branchId };
+    const branchId = branchMap.get(source.branchId) ?? source.branchId;
+    const allocationId = source.id === source.branchId ? branchId : source.id;
+    if (allocations.has(allocationId)) continue;
+    const item = { ...source, id: allocationId, branchId };
     const sum = [...allocations.values()].filter(({ runId, branchId }) =>
       runId === item.runId && branchId === item.branchId).reduce((a, next) => a + next.minor, 0);
     const trial = runs.find(({ id: runId }) => runId === item.runId);

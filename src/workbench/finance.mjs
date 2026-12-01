@@ -196,6 +196,32 @@ function renderOpening() {
 
 function setHash(value) { if (location.hash === "#" + value) return panel(); location.hash = value; }
 
+function renderGameHandoff() {
+  const area = get("game-handoff");
+  area.replaceChildren();
+  const target = location.hash;
+  if (!["#bridge", "#care"].includes(target)) {
+    area.hidden = true;
+    return;
+  }
+  area.hidden = false;
+  if (target === "#care") {
+    dom("strong", "先处理照护", area);
+    dom("p", "现在可以离开页面照顾家人。有空再回来记付款或报销。你的试玩进度保留在此设备。", area);
+  } else {
+    let preview;
+    try { preview = JSON.parse(sessionStorage.getItem("chicken-egg.bridge.v1") ?? "null"); }
+    catch { preview = null; }
+    const title = typeof preview?.title === "string" ? preview.title.trim().slice(0, 160) : "";
+    const price = Number.isSafeInteger(preview?.amountMinor) && preview.amountMinor >= 0 ? " · " + yuan(preview.amountMinor) : "";
+    dom("strong", title ? "从游戏带来的待确认事项" : "把一个决定带回现实", area);
+    if (title) dom("p", title + price, area);
+    dom("p", title ? "这项选择还没进真实账本。登录后可以先预览，主动确认只会建立待办。" : "先返回试玩，在一局的结算页选择想带回的事。", area);
+  }
+  const back = dom("a", "返回游戏", area);
+  back.href = "/";
+}
+
 function showGate(signedIn) {
   get("auth").hidden = signedIn;
   get("setup").hidden = true;
@@ -1345,7 +1371,10 @@ bind("redeem", async ({ code }, form, token) => {
 
 for (const input of document.querySelectorAll("[data-today]")) input.value = today();
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
-window.addEventListener("hashchange", () => panel().catch((error) => notice(error.message, true)));
+window.addEventListener("hashchange", () => {
+  renderGameHandoff();
+  panel().catch((error) => notice(error.message, true));
+});
 window.addEventListener("offline", () => {
   ++workbenchEpoch;
   stopExposure?.();
@@ -1356,4 +1385,5 @@ window.addEventListener("offline", () => {
   notice("已离线。重新连接并验证授权后才能查看真实账务。", true);
 });
 window.addEventListener("online", () => location.reload());
+renderGameHandoff();
 try { await load(); } catch (error) { showGate(false); if (error.status !== 401) notice(error.message, true); }

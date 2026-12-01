@@ -219,3 +219,15 @@ summary { cursor: pointer; }
   .coop-heading, #care-mode { grid-template-columns: minmax(0, 1fr); }
   .coop-heading .coop-home-picture, .coop-care-scene { aspect-ratio: 2.7; }
 }
+
+.game-handoff {
+  margin: 0 0 1rem;
+  padding: .9rem 1.05rem;
+  background: #f5edd6;
+  border: 1px solid #d3bb88;
+  border-radius: 12px;
+  color: #3f3424;
+}
+.game-handoff strong { color: #254c35; font-size: 1.05rem; }
+.game-handoff p { margin: .4rem 0; }
+.game-handoff a { display: inline-flex; align-items: center; min-height: 44px; }

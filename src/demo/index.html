@@ -13,17 +13,22 @@
   <body>
     <header class="top-bar">
       <a class="brand" href="/" aria-label="小鸡下蛋，回到演练首页">小鸡下蛋</a>
-      <span class="world">平行世界</span>
-      <a class="quiet-link" href="/finance">真实工作台</a>
+      <span class="world">游戏里</span>
       <a class="care-link" href="/finance#care">照护优先</a>
-      <button id="motion-toggle" class="motion-toggle" type="button" aria-pressed="false">减少动效</button>
-      <button id="sound-toggle" class="motion-toggle" type="button" aria-pressed="false">游戏音效</button>
+      <details class="game-settings">
+        <summary>游戏设置</summary>
+        <div class="game-settings-menu">
+          <button id="motion-toggle" class="motion-toggle" type="button" aria-pressed="false">减少动效</button>
+          <button id="sound-toggle" class="motion-toggle" type="button" aria-pressed="false">游戏音效</button>
+          <a class="quiet-link" href="/finance">记我的真实账</a>
+        </div>
+      </details>
     </header>
     <main id="game" aria-busy="true">
       <section class="panel">
         <h1>同一个发薪日，再过一次</h1>
         <p>正在打开演练存档。</p>
-        <noscript>请开启 JavaScript 后试玩。你仍然可以使用上方的真实工作台入口。</noscript>
+        <noscript>请开启 JavaScript 后试玩。你仍然可以打开游戏设置，进入真实工作台。</noscript>
       </section>
     </main>
     <details id="pilot-observation" class="pilot-observation" hidden>
