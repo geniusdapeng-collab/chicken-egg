@@ -50,6 +50,17 @@ button, input, select, a { -webkit-tap-highlight-color: transparent; }
 .care-link { color: #5c4024; background: #f6e8c9; font-weight: 750; }
 .care-link:hover { background: #eedaae; }
 .quiet-link:hover { background: #ecf0e4; }
+.game-settings { position: relative; }
+.game-settings > summary { min-height: 44px; padding: 10px 7px; font-size: .88rem; color: var(--dark); }
+.game-settings-menu {
+  position: absolute; z-index: 20; inset-block-start: calc(100% + 5px); inset-inline-end: 0;
+  display: grid; gap: 6px; min-width: 8.6rem; max-width: calc(100vw - 28px); padding: 8px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 4px 14px #20372b2e;
+}
+.game-settings:not([open]) .game-settings-menu { display: none; }
+.game-settings-menu button, .game-settings-menu a { min-height: 44px; font-size: .9rem; text-align: center; }
+.game-settings-menu .quiet-link { justify-content: center; }
+
 main { max-width: 854px; margin-inline: auto; padding: clamp(22px, 6vw, 68px) 16px 20px; }
 .panel {
   padding: clamp(18px, 4.3vw, 43px);
@@ -143,4 +154,7 @@ progress { accent-color: var(--dark); width: min(100%, 450px); }
   .top-bar .quiet-link, .top-bar .care-link { padding-inline: 5px; font-size: .85rem; }
   main { padding-inline: 10px; }
   .actions :is(button, a) { width: 100%; }
+}
+@media (max-width: 360px) {
+  .top-bar { padding-block: 6px; }
 }

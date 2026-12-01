@@ -109,6 +109,9 @@
 .story-starts { display: flex; flex-wrap: wrap; gap: 8px; margin: 13px 0 0; }
 .story-starts > :is(button, a) { min-width: 0; min-height: 44px; }
 .story-starts > .primary { box-shadow: 0 2px 0 #1d3e2a; }
+.launch-wish { margin: 0; color: #534833; font-size: .92rem; font-weight: 670; }
+.story-main-start { margin: 6px 0 13px; }
+.story-resume { flex-basis: 100%; }
 
 .chapter-journey {
   margin-block: clamp(20px, 5vw, 38px);
@@ -343,3 +346,109 @@
   .chapter-card[data-recommended="1"], :is(.wish-chip, .challenge-tile):has(:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
   :is(.wish-chip, .challenge-tile):focus-within { outline: 2px solid Highlight; outline-offset: 3px; }
 }
+
+/* Keep the playable turn together above the route history. */
+#game:is([data-screen="play"], [data-screen="cloud"]) { padding-top: clamp(12px, 3vw, 32px); }
+.play-panel { padding: clamp(13px, 3vw, 27px); }
+.play-panel > .meta { margin-bottom: 5px; font-size: .88rem; line-height: 1.42; }
+.play-panel > h1 { margin-bottom: 8px; font-size: clamp(1.5rem, 4.6vw, 2.22rem); }
+.play-panel > .play-status { margin-block: 5px 7px; }
+.play-panel > .play-status > .balance { font-size: 1.12rem; }
+.play-panel > .story-beat { margin-block: 9px 5px; line-height: 1.48; }
+.turn-math {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin: 0 0 7px;
+  color: #584c34;
+  font-size: .84rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.opening-receipt {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px .78em;
+  margin: 0 0 8px;
+  color: #584c34;
+  font-size: .9rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.opening-receipt .balance { margin: 0; color: #2b573b; font-size: 1.06rem; }
+.wish-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 8px;
+  margin-bottom: 10px;
+  padding: 7px 9px;
+  border: 1px solid #b8c79e;
+  border-radius: 10px;
+  background: #eff3df;
+  color: #31543b;
+  font-size: .92rem;
+}
+.wish-status .wish-count { font-size: .93em; font-weight: 730; font-variant-numeric: tabular-nums; }
+.wish-status progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 6px;
+  accent-color: var(--story-green);
+  overflow: hidden;
+}
+.wish-status small { grid-column: 1 / -1; line-height: 1.35; }
+.wish-status[data-goal-fed] { border-color: #b58a42; background: #faf0ca; color: #62451e; }
+.wish-status[data-goal-fed] small { font-weight: 760; }
+.story-map-view { position: relative; }
+.play-panel .game-scene { height: clamp(112px, 21vw, 220px); }
+.play-panel .story-map-view > .game-scene { border-radius: 12px; }
+.map-next {
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  z-index: 6;
+  min-height: 34px;
+  padding: .3em .65em;
+  border-color: #476447;
+  background: #fff9e9;
+  color: #2f5037;
+  font-size: .87rem;
+  font-weight: 730;
+}
+.story-map-guide { margin: 11px 0 3px; }
+.play-panel .story-decision { margin-block: 8px 12px; padding: 8px 10px; }
+.play-panel .choice-grid { margin-block: 0; gap: 7px; }
+.play-panel .choice-card { min-height: 49px; }
+.play-panel .choice-card.option-secondary {
+  border-style: dashed;
+  background: #f8f1df;
+  color: #584c34;
+}
+.play-panel .choice-help { margin-block: 7px 0; font-size: .87rem; line-height: 1.42; }
+.play-panel .story-decision > .details { margin-block: 5px 0; }
+.play-panel .story-decision > .details > summary { padding-block: 5px; }
+.play-panel .storybook-ending { margin-block: 10px; }
+.play-panel .storybook-ending > .ending-options { margin-block: 0; }
+.play-panel .storybook-ending > .ending-options + p { margin-top: .6em; }
+.play-drawer {
+  margin-top: 9px;
+  border-top: 1px solid #e1d6b7;
+  color: var(--story-muted);
+}
+.play-drawer > summary { min-height: 44px; padding-block: 11px; }
+.play-drawer[open] > summary { color: var(--story-green); font-weight: 720; }
+.main-coop-action > .primary { min-height: 48px; }
+
+@media (min-width: 320px) and (max-width: 560px) {
+  .hero h1 { font-size: clamp(1.55rem, 6.5vw, 1.95rem); }
+  .story-main-start { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .story-main-start > .story-resume { grid-column: 1 / -1; }
+  .story-main-start > button { width: auto; padding-inline: 8px; }
+  .play-panel .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .play-panel .choice-card { padding: .52em .59em; line-height: 1.32; }
+}
+.play-status .spendable-record { color: #584c34; font-size: .87rem; font-variant-numeric: tabular-nums; }

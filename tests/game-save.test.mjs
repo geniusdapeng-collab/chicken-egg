@@ -8,6 +8,53 @@ import {
 
 const localReload = (value) => validateSave(JSON.parse(JSON.stringify(value)));
 
+test("choosing to keep money for the wish feeds the simulated branch once", () => {
+  let first = addRun(newSave(), "Y01", { wish: "和家人去看海", goalMinor: 120000 });
+  first = chooseInSave(first, "meals", "six");
+  first = chooseInSave(first, "shopping", "one");
+  assert.deepEqual(first.allocations, []);
+  const saved = localReload(chooseInSave(first, "coat", "reserve"));
+  const { group, active, run } = selectedRun(saved);
+  assert.equal(run.balanceMinor, 136000);
+  assert.deepEqual(saved.allocations, [{ id: active.id, runId: group.id, branchId: active.id, minor: 120000 }]);
+  assert.equal(allocationAvailable(saved), 16000);
+  assert.throws(() => chooseInSave(saved, "coat", "reserve"), /只能改变当前/);
+  const previous = localReload(chooseInSave(branchRun(saved, "coat"), "coat", "skip"));
+  assert.deepEqual(previous.allocations, saved.allocations);
+  assert.equal(allocationAvailable(previous), 136000);
+  assert.equal(allocationAvailable(selectBranch(previous, active.id)), 16000);
+});
+
+test("a repeated reserve on two devices merges once and may not exceed remaining game money", () => {
+  let first = addRun(newSave(), "Y01", { wish: "一顿团圆饭", goalMinor: 170000 });
+  first = chooseInSave(first, "meals", "usual");
+  first = chooseInSave(first, "shopping", "bundle");
+  const onOneDevice = chooseInSave(first, "coat", "reserve");
+  const onAnotherDevice = chooseInSave(localReload(first), "coat", "reserve");
+  const merged = mergeSaves(onOneDevice, onAnotherDevice);
+  assert.equal(merged.allocations.length, 1);
+  assert.equal(merged.allocations[0].minor, 90000);
+  assert.equal(allocationAvailable(merged), 0);
+  assert.throws(() => allocateSimulation(merged, 1), RangeError);
+});
+
+test("different offline routes keep their own reserves when one route becomes a fork", () => {
+  const first = addRun(newSave(), "Y01", { wish: "和家人去看海", goalMinor: 120000 });
+  const play = (meal, shopping) => {
+    let saved = chooseInSave(localReload(first), "meals", meal);
+    saved = chooseInSave(saved, "shopping", shopping);
+    return chooseInSave(saved, "coat", "reserve");
+  };
+  const merged = localReload(mergeSaves(play("usual", "bundle"), play("six", "one")));
+  const { group } = selectedRun(merged);
+  assert.equal(group.branches.length, 2);
+  assert.deepEqual(merged.allocations, [
+    { id: group.branches[0].id, runId: group.id, branchId: group.branches[0].id, minor: 90000 },
+    { id: group.branches[1].id, runId: group.id, branchId: group.branches[1].id, minor: 120000 },
+  ]);
+  assert.equal(allocationAvailable(selectBranch(merged, group.branches[1].id)), 16000);
+});
+
 test("reload keeps stable event package and branches, with immutable choices before the fork", () => {
   let save = addRun(newSave(), "Y01", { incomeMinor: 600000, wish: "带🐥去看海" });
   for (const [event, option] of [["meals", "usual"], ["shopping", "bundle"], ["coat", "buy"]]) {

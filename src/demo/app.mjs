@@ -1,4 +1,4 @@
-import { amount, cards, compareRuns, parseAmount, restoreRun, simulationBridge } from "/game.mjs";
+import { amount, cards, choose, compareRuns, parseAmount, restoreRun, simulationBridge } from "/game.mjs";
 import { character, gameScene, storyMotion, storyStop } from "/visuals.mjs";
 import { cardStories, chapters } from "/story-content.mjs";
 import { playSound, stopSound } from "/sounds.mjs";
@@ -165,10 +165,15 @@ function formField(title, name, props = {}) {
 }
 
 function attach(panel, title) {
+  const currentFocus = document.activeElement;
+  const wasInGame = main.contains(currentFocus);
+  const finishedTurn = Boolean(turnResult && (screen === "play" || screen === "cloud"));
+  main.dataset.screen = screen;
   main.setAttribute("aria-busy", "false");
   main.replaceChildren(panel);
   title.focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+  if (!finishedTurn || !wasInGame) window.scrollTo(0, 0);
+  else if (title.getBoundingClientRect().top < 8) title.scrollIntoView({ block: "start" });
 }
 
 function notification(message, isError = false) {
@@ -210,6 +215,7 @@ function perform(make, target = screen, onError = (error) => notification(error.
       if (target === "play") {
         const old = selectedRun(previous);
         const current = selectedRun(next);
+        const goalAdded = next.allocations.length > previous.allocations.length ? next.allocations.at(-1).minor : 0;
         if (current && old?.active !== current.active) {
           const sameRun = old?.group.id === current.group.id;
           if (!sameRun && !previous.runs.some(({ id }) => id === current.group.id)) {
@@ -217,10 +223,12 @@ function perform(make, target = screen, onError = (error) => notification(error.
           } else if (sameRun && old.active.id === current.active.id && old.run.nextChoice) {
             sceneMotion = storyMotion(old.run, current.run);
             turnResult = choiceOutcome(old.run, current.run);
+            if (turnResult && goalAdded) turnResult.savedToWish = goalAdded;
           } else if (sameRun && !old.group.branches.some(({ id }) => id === current.active.id)) {
             sceneMotion = storyMotion(old.run, current.run, true);
           }
         }
+        if (goalAdded) sceneMotion = { effect: "feed", ...sceneMotion, goalAdded };
       } else if (target === "coop" && next.allocations.length > previous.allocations.length) {
         sceneMotion = { effect: "feed", practice: next.allocations.at(-1).runId === null };
       }
@@ -499,10 +507,16 @@ function stampCards() {
 function launchStory() {
   const wrap = element("div", "", "story-launch");
   const fieldset = element("fieldset", "", "story-wishes");
-  fieldset.append(element("legend", "这局想保住什么？"));
+  fieldset.append(element("legend", "想换个愿望？"));
   const picks = element("div", "", "wish-options");
   const remembered = findStoryRun((run) => ["Y01", "F01"].includes(run.cardId));
   let chosen = wishes.find((wish) => wish.wish === remembered?.run.input.wish) ?? wishes[0];
+  const first = element("p", "", "launch-wish");
+  first.setAttribute("aria-live", "polite");
+  function showWish() {
+    first.textContent = "新局愿望 · " + chosen.wish + "，目标 " + amount(chosen.goalMinor);
+  }
+  showWish();
   for (const wish of wishes) {
     const field = element("label", "", "wish-chip");
     const input = element("input");
@@ -510,7 +524,9 @@ function launchStory() {
     input.name = "story-wish";
     input.value = wish.wish;
     input.checked = chosen === wish;
-    input.addEventListener("change", () => { if (input.checked) chosen = wish; });
+    input.addEventListener("change", () => {
+      if (input.checked) { chosen = wish; showWish(); }
+    });
     const symbol = element("span", wish.icon, "wish-symbol");
     symbol.setAttribute("aria-hidden", "true");
     const copy = element("span", "", "wish-copy");
@@ -519,11 +535,12 @@ function launchStory() {
     picks.append(field);
   }
   fieldset.append(picks);
-  const actions = element("div", "", "actions story-starts");
-  if (selectedRun(save)) actions.append(button("继续上一次演练", () => show("play"), "primary"));
-  actions.append(button("拿 6,000 元试玩", () => startStoryCard("Y01", chosen), selectedRun(save) ? "" : "primary"),
-    button("带娃过日子", () => startStoryCard("F01", chosen)), link("管我家的钱", "/finance", "quiet-link"));
-  wrap.append(fieldset, actions);
+  const mainStart = element("div", "", "actions story-starts story-main-start");
+  const previous = selectedRun(save);
+  if (previous) mainStart.append(button("继续上一次演练", () => show("play"), "primary story-resume"));
+  mainStart.append(button("拿 6,000 元试玩", () => startStoryCard("Y01", chosen), previous ? "" : "primary"),
+    button("带娃过日子", () => startStoryCard("F01", chosen)));
+  wrap.append(first, mainStart, fieldset, link("管我家的钱", "/finance", "quiet-link"));
   return wrap;
 }
 
@@ -557,29 +574,38 @@ function earnEvidence(kind, branchId) {
   const message = "获得故事印章 · " + unlocked.map((key) => STAMPS[key]).join("、");
   const notice = main.querySelector(".stamp-notice");
   if (notice) { notice.hidden = false; notice.textContent = message; }
-  const nextMoves = main.querySelector(".ending-options");
-  if (nextMoves && unlocked.includes("four")) nextMoves.append(button("回故事册", () => show("home"), "primary"));
+  if (unlocked.includes("four")) {
+    main.querySelector(".ending-options .primary")?.replaceWith(button("回故事册", openStoryArchive, "primary"));
+  }
   notification(message);
   if (soundEnabled && !isCareStory()) void playSound("stamp");
+}
+
+function openStoryArchive() {
+  show("home");
+  const archive = main.querySelector("#game-archive");
+  archive.open = true;
+  archive.querySelector("summary")?.focus();
 }
 
 function renderHome() {
   const panel = element("section", "", "panel");
   const top = element("div", "", "hero");
-  const detail = heading("同一个发薪日，再过一次");
-  top.append(detail, element("p", "拿一份工资走到月底。先保住一件喜欢的事，再重来一次，看看哪一步能帮愿望多留一点。"),
+  const detail = heading("帮小鸡攒一笔愿望钱");
+  top.append(detail, element("p", "这局用游戏里的钱过一个月。选个你在乎的愿望，付完账，把结余留给小鸡。每次选择都可以重来。"),
     gameScene("welcome", { effect: "parade" }), launchStory());
   panel.append(top);
   if (storageWarning) panel.append(element("p", storageWarning, "warning"));
-  panel.append(selfSetup());
+  const secondary = element("div", "", "game-archive-contents");
+  secondary.append(chapterJourney(), selfSetup());
   const linked = element("div", "", "actions");
   linked.append(button("选择已授权的账户开局", (event) => openAccountSetup(event.currentTarget)));
   if (cloudId) linked.append(button("续上一次已授权演练", () => reloadCloud(cloudId)));
-  panel.append(linked, chapterJourney());
+  secondary.append(linked);
   const library = element("section", "", "story-library");
   library.append(element("h2", "故事地图"));
   libraryList(library);
-  panel.append(library);
+  secondary.append(library);
   const tools = element("section", "", "toolbox");
   tools.append(element("h2", "我的存档"));
   const actions2 = element("div", "", "actions");
@@ -613,7 +639,11 @@ function renderHome() {
     }));
   }
   tools.append(reveal("跨设备保存", sync));
-  panel.append(tools);
+  secondary.append(tools);
+  const archive = reveal("故事、其他玩法和设置", secondary);
+  archive.id = "game-archive";
+  archive.classList.add("play-drawer");
+  panel.append(archive);
   attach(panel, detail);
 }
 
@@ -639,6 +669,46 @@ function timeline(run, title, onOpen) {
 function displayAmount(minor, signed = false) {
   if (minor === null) return "待补资料";
   return (signed && minor > 0 ? "+" : "") + amount(minor);
+}
+
+function branchSavings(branchId) {
+  return save.allocations.filter((entry) => entry.branchId === branchId).reduce((sum, entry) => sum + entry.minor, 0);
+}
+
+function wishStatus(run, branchId) {
+  const { wish, goalMinor } = run.input;
+  if (!goalMinor) return wish ? element("span", "愿望 · " + wish, "play-wish") : null;
+  const saved = branchSavings(branchId);
+  const need = Math.max(0, goalMinor - saved);
+  const block = element("section", "", "wish-status");
+  block.setAttribute("aria-label", "这局的愿望进度");
+  block.append(element("strong", wish || "这局的愿望"), element("span", amount(saved) + " / " + amount(goalMinor), "wish-count"));
+  const bar = element("progress");
+  bar.setAttribute("aria-label", "已留给愿望的游戏金额");
+  bar.max = goalMinor;
+  bar.value = Math.min(saved, goalMinor);
+  const note = !need ? "愿望达成！" : run.status === "playing" ? "结算时可以把剩下的钱留给小鸡。" : "还差 " + amount(need);
+  const status = element("small", note);
+  block.append(bar, status);
+  if (sceneMotion?.goalAdded) {
+    block.dataset.goalFed = "";
+    status.textContent = "小鸡刚吃下 " + amount(sceneMotion.goalAdded) + " · " + note;
+    status.setAttribute("role", "status");
+  }
+  return block;
+}
+
+function openingReceipt(run) {
+  if (run.cardId !== "Y01" || run.nextChoice?.id !== "meals") return null;
+  const payday = run.timeline.find(({ id }) => id === "payday");
+  const rent = run.timeline.find(({ id }) => id === "rent");
+  if (!payday || !rent || run.balanceMinor === null) return null;
+  const line = element("p", "", "opening-receipt");
+  if (run.openingMinor) line.append(element("span", "已有 " + amount(run.openingMinor)));
+  line.append(element("span", "工资 " + displayAmount(payday.deltaMinor, true)),
+    element("span", "房租 " + displayAmount(rent.deltaMinor, true)),
+    element("strong", "手上剩 " + amount(run.balanceMinor), "balance"));
+  return line;
 }
 
 function comparisonCard(title, run) {
@@ -716,7 +786,7 @@ function choiceOutcome(before, after) {
 }
 
 function turnFeedback() {
-  if (!turnResult) return null;
+  if (!turnResult || turnResult.savedToWish) return null;
   const { choice, followups } = turnResult;
   const note = element("div", "", "turn-feedback");
   note.setAttribute("role", "status");
@@ -736,6 +806,19 @@ function turnFeedback() {
   return note;
 }
 
+function turnMath() {
+  if (!turnResult || turnResult.savedToWish) return null;
+  const { choice, followups } = turnResult;
+  if (choice.beforeMinor === null) return null;
+  const later = followups.reduce((total, entry) => total + entry.deltaMinor, 0);
+  if (choice.deltaMinor === 0 && later === 0) return null;
+  const rec = element("p", "", "turn-math");
+  rec.append(element("span", "上一步 " + amount(choice.beforeMinor)),
+    element("span", "本次 " + displayAmount(choice.deltaMinor, true)));
+  if (later !== 0) rec.append(element("span", "随后收支 " + displayAmount(later, true)));
+  return rec;
+}
+
 function rewindPoint(run) {
   const preferred = { Y01: "coat", Y02: "machine", F01: "class", F02: "dinner", F04: "bulk", L01: "egg", L02: "liquidity", L03: "fees" }[run.cardId];
   const choices = run.timeline.filter(({ choiceId }) => choiceId);
@@ -753,11 +836,13 @@ function chapterNotice(panel) {
 }
 
 function stageMap(run, panel) {
-  const wrap = element("div", "", "story-map");
+  const view = element("div", "", "story-map story-map-view");
+  const guide = element("div", "", "story-map-guide");
   const stop = storyStop(run);
   const kind = run.cardId === "F03" ? "care" : run.cardId === "L01" ? "egg" : "map";
   const state = kind === "egg" && run.selections.egg === "hatch" ? "hatched" : undefined;
-  wrap.append(gameScene(kind, { stop, ...sceneMotion, state,
+  const focusDecision = () => panel.querySelector("[data-choice-focus], [data-story-options] button")?.focus();
+  view.append(gameScene(kind, { stop, ...sceneMotion, state,
     tempting: save.preferences.roles && Boolean(run.nextChoice?.temptation) && !run.nextChoice?.urgent }));
   const controls = element("ol", "", "story-landmarks");
   controls.setAttribute("aria-label", "发薪地图节点");
@@ -766,6 +851,7 @@ function stageMap(run, panel) {
   const initial = run.timeline[0];
   const obligations = run.timeline.filter(({ required }) => required);
   const next = run.nextChoice;
+  if (next && kind === "map") view.append(button("去做选择 ↓", focusDecision, "map-next"));
   const labels = [
     ["start", "开局", () => initial ? initial.day + " · " + initial.label : "这是本局的起点。"],
     ["bills", "本期账单", () => obligations.length ? obligations.map(({ day, label, outcome, deltaMinor }) =>
@@ -779,14 +865,14 @@ function stageMap(run, panel) {
     const item = element("li");
     const action = button(label, () => {
       readout.textContent = inspect();
-      if (name === "choice" && next) panel.querySelector("[data-choice-focus], [data-story-options] button")?.focus();
+      if (name === "choice" && next) focusDecision();
     });
     if (name === stop) action.setAttribute("aria-current", "step");
     item.append(action);
     controls.append(item);
     if (name === stop) readout.textContent = inspect();
   }
-  wrap.append(controls, readout);
+  guide.append(controls, readout);
   const map = element("ol", "", "mini-map");
   for (const event of run.timeline) {
     const item = element("li", event.day + " · " + event.label);
@@ -798,8 +884,8 @@ function stageMap(run, panel) {
     item.setAttribute("aria-current", "step");
     map.append(item);
   }
-  wrap.append(reveal("打开发薪地图", map));
-  return wrap;
+  guide.append(reveal("打开发薪地图", map));
+  return { view, guide };
 }
 
 function roleNote(kind, pose, ...content) {
@@ -931,32 +1017,55 @@ function pocketChallenge(run, current, onChoice) {
   return form;
 }
 
-function showChoices(panel, current, run, onChoice) {
+function choiceWishHint(run, current, id, onChoice) {
+  const target = run.input.goalMinor;
+  if (!target || run.balanceMinor === null) return "";
+  const next = choose(run, current.id, id);
+  if (next.shortfall) return "之后的账单还差 " + amount(next.shortfall.missingMinor);
+  if (next.balanceMinor === null || next.status === "incomplete") return "";
+  if (run.cardId === "Y01" && current.id === "coat" && id === "reserve" && !onChoice && next.balanceMinor > 0) {
+    return "马上留 " + amount(Math.min(target, next.balanceMinor)) + " 给小鸡";
+  }
+  const difference = next.balanceMinor - target;
+  const when = next.nextChoice ? "到下一站" : "结算时";
+  return when + (difference >= 0 ? "剩 " + amount(next.balanceMinor) + "，够愿望" : "离愿望差 " + amount(-difference));
+}
+
+function showChoices(panel, tools, current, run, onChoice) {
   const decision = element("section", "", "story-decision");
   if (current.urgent) decision.append(link("现在就去照护，演练替我留在这里", "/finance#care", "care-link"));
-  if (current.help) decision.append(element("p", current.help, "muted"));
-  if (current.agenda) decision.append(courseCalendar(current, onChoice));
-  if (current.lunchPlan) decision.append(lunchCalendar(run, current, onChoice));
   if (run.cardId === "L02" && current.id === "liquidity") {
+    if (current.help) decision.append(element("p", current.help, "muted"));
     decision.append(pocketChallenge(run, current, onChoice));
     panel.append(decision);
     return;
   }
+  const actions = element("div", "", "actions choice-grid");
+  actions.dataset.storyOptions = "";
+  const choiceOrder = run.cardId === "Y01" ? {
+    shopping: ["one", "none", "bundle"], coat: ["buy", "reserve", "skip", "cool"],
+  }[current.id] : null;
+  const options = choiceOrder ? choiceOrder.map((id) => current.options.find((option) => option.id === id)) : current.options;
+  for (const { id, label, costMinor } of options) {
+    const action = button(label, (event) => selectStoryChoice(run, id, event.currentTarget, onChoice), "choice-card");
+    if (current.id === "coat" && id === "cool") action.classList.add("option-secondary");
+    const notes = [];
+    if (costMinor > 0 && !/元/.test(label)) notes.push("花 " + amount(costMinor));
+    const hint = choiceWishHint(run, current, id, onChoice);
+    if (hint) notes.push(hint);
+    if (notes.length) action.append(element("small", notes.join(" · "), "choice-stakes"));
+    actions.append(action);
+  }
+  decision.append(actions);
+  if (current.help) tools.append(element("p", current.help, "muted choice-help"));
+  if (current.agenda) tools.append(courseCalendar(current, onChoice));
+  if (current.lunchPlan) tools.append(lunchCalendar(run, current, onChoice));
   if (save.preferences.roles && current.battle) {
     const pose = sceneMotion?.effect === "rewind" ? "recount" : "red-pen";
     const caseNote = roleNote("father", pose, element("small", "演练角色 · 预置对白"),
       element("p", current.battle.prompt), element("p", current.battle.evidence));
-    decision.append(reveal(current.battle.optionalForParent ? "帮我挡一挡催促" : "和节俭老丈人说说理由", caseNote));
+    tools.append(reveal(current.battle.optionalForParent ? "帮我挡一挡催促" : "和节俭老丈人说说理由", caseNote));
   }
-  if (save.preferences.roles && current.temptation && !current.urgent) decision.append(element("span", "黄鼠狼来了 · 一笔可选消费", "kicker"));
-  const actions = element("div", "", "actions choice-grid");
-  actions.dataset.storyOptions = "";
-  for (const { id, label, costMinor } of current.options) {
-    const action = button(label, (event) => selectStoryChoice(run, id, event.currentTarget, onChoice), "choice-card");
-    if (costMinor > 0 && !/元/.test(label)) action.append(element("small", "预计支出 " + amount(costMinor), "choice-stakes"));
-    actions.append(action);
-  }
-  decision.append(actions);
   panel.append(decision);
 }
 
@@ -1019,45 +1128,64 @@ function bridge(run, active, group, eventId) {
   }
 }
 
-function ending(panel, context) {
+function ending(panel, tools, context) {
   const { group, active, run } = context;
   const section = element("section", "", "storybook-ending");
-  section.append(element("p", cardStories[run.cardId].ending[run.status], "story-beat"));
+  const saved = branchSavings(active.id);
+  const needed = Math.max(0, (run.input.goalMinor ?? 0) - saved);
+  const available = Math.min(needed, allocationAvailable(save, false, group.id));
+  const hasCoop = ["Y01", "Y02", "F01", "F02", "F04"].includes(run.cardId);
+  const point = run.cardId === "F03" ? null : rewindPoint(run);
+  const rewind = point && [rewindCaption(run), () => perform(() => branchRun(save, point.id), "play")];
+  const coop = hasCoop && ["去愿望鸡舍看看", () => show("coop")];
+  const comparison = compareBlock(group, active, run);
+  const archive = ["回故事册", openStoryArchive];
+  const viewDifference = run.cardId === "L01" && comparison && ["看看两次差在哪儿", () => {
+    comparison.closest(".play-drawer").open = true;
+    comparison.querySelector("details").open = true;
+    comparison.querySelector("summary").focus();
+  }];
+  const primary = available > 0 ? ["留 " + amount(available) + " 给小鸡", () =>
+    perform(() => allocateSimulation(save, available, false, group.id), "play")] :
+    saved > 0 && coop || run.cardId === "L01" && save.stamps.includes("four") && archive || viewDifference || rewind || coop || archive;
+  const next = element("div", "", "actions ending-options");
+  next.append(button(primary[0], primary[1], "primary"));
+  section.append(next);
   if (run.shortfall) {
     section.append(element("p", "这笔已到期。应付 " + amount(run.shortfall.dueMinor) + "，还缺 " +
       amount(run.shortfall.missingMinor) + "。这笔钱尚未扣款。", "warning"));
   } else if (run.missing) {
     section.append(element("p", run.missing.reason + "。可以另开使用演示数字的情景。", "warning"));
   } else {
-    section.append(settleDetails(run));
+    const summary = settleDetails(run);
+    if (summary.children.length > 0) tools.append(summary);
   }
-  section.append(timeline(run, "回看本局", () => earnEvidence("replay")));
-  const comparison = compareBlock(group, active, run);
-  const point = rewindPoint(run);
-  const nextMoves = element("div", "", "actions ending-options");
-  if (point && run.cardId !== "F03") {
-    nextMoves.append(button(rewindCaption(run), () => perform(() => branchRun(save, point.id), "play"), comparison ? "" : "primary"));
-  }
-  if (["Y01", "Y02", "F01", "F02", "F04"].includes(run.cardId)) {
-    nextMoves.append(button("去愿望鸡舍", () => show("coop"), comparison ? "primary" : ""));
-  }
-  if (run.cardId === "L01" && save.stamps.includes("four")) nextMoves.append(button("回故事册", () => show("home"), "primary"));
-  section.append(nextMoves);
   panel.append(section);
-  if (comparison) panel.append(comparison);
+
+  const alternate = element("div", "", "actions");
+  for (const action of [rewind, coop, archive]) if (action && action !== primary) alternate.append(button(...action));
+  tools.append(alternate, element("p", cardStories[run.cardId].ending[run.status], "story-beat"),
+    timeline(run, "回看本局", () => earnEvidence("replay")));
+  if (comparison) tools.append(comparison);
   if (run.actions.length && run.status === "settled") {
     const actions = element("div", "", "actions");
-    panel.append(element("h2", "带一个决定回现实"),
+    tools.append(element("h2", "带一个决定回现实"),
       element("p", "打开计划预览后，再由你确认真实账户和日期。", "muted"));
     for (const action of run.actions) actions.append(button(action.button ?? action.title, () => bridge(run, active, group, action.eventId)));
-    panel.append(actions);
+    tools.append(actions);
   }
   const actions = element("div", "", "actions");
   for (const { id, day, choiceId } of run.timeline) {
     if (choiceId) actions.append(button("回到" + day, () => perform(() => branchRun(save, id), "play")));
   }
   actions.append(button("从本局开头重生", () => perform(() => branchRun(save, "payday"), "play")));
-  panel.append(reveal("查看全部复活点", actions));
+  tools.append(reveal("查看全部复活点", actions));
+}
+
+function playDrawer(contents) {
+  const drawer = reveal("查账和其他玩法", contents);
+  drawer.classList.add("play-drawer");
+  return drawer;
 }
 
 function localEndingTitle(run) {
@@ -1072,34 +1200,54 @@ function renderPlay() {
   if (!context) return show("home");
   const { group, active, run } = context;
   const card = cardById(run.cardId);
-  const panel = element("section", "", "panel");
+  const panel = element("section", "", "panel play-panel");
   const attempt = group.branches.findIndex((branch) => branch.id === active.id) + 1;
-  panel.append(element("p", "平行世界 · 第 " + attempt + " 局 · 模拟日期 " + run.day + " · " + card.title, "meta"));
+  panel.append(element("p", "第 " + attempt + " 局 · " + run.day, "meta"));
   if (run.input.variant) panel.append(element("p", card.variants[run.input.variant], "kicker"));
   const title = heading(run.nextChoice?.label ?? localEndingTitle(run));
   const status = element("div", "", "play-status");
-  status.append(element("strong", "可用余额 " + displayAmount(run.balanceMinor), "balance"));
-  if (run.input.wish) status.append(element("span", "愿望 · " + run.input.wish, "play-wish"));
-  panel.append(title, status);
+  const balanceLabel = run.nextChoice ? "手上还有 " : run.status === "settled" ? "本局结余 " : "当前可用 ";
+  status.append(element("strong", balanceLabel + displayAmount(run.balanceMinor), "balance"));
+  const inBowl = branchSavings(active.id);
+  if (run.status === "settled" && inBowl > 0) {
+    status.append(element("span", "给小鸡 " + amount(inBowl), "spendable-record"),
+      element("span", "手上还能用 " + amount(allocationAvailable(save, false, group.id)), "spendable-record"));
+  }
+  const goal = wishStatus(run, active.id);
+  panel.append(title, openingReceipt(run) ?? status);
+  const math = turnMath();
+  if (math) panel.append(math);
+  if (goal) panel.append(goal);
+  let forkNote;
   if (active.parentId && run.nextChoice) {
     const parent = group.branches.find(({ id }) => id === active.parentId);
     const origin = restoreRun(parent.run);
+    const saved = branchSavings(parent.id);
     const caption = origin.status === "playing" ? "新分支已记录，上一局仍可继续。" :
-      "上一局 · " + (origin.shortfall ? "到期缺口 " + amount(origin.shortfall.missingMinor) : "可用余额 " + displayAmount(origin.balanceMinor));
-    panel.append(element("p", caption, "fork-origin"));
+      "从上一局的选择前再试一次。" + (saved > 0 ? " 上一局留给小鸡的 " + amount(saved) + " 还在原局。" : "");
+    forkNote = element("p", caption, "fork-origin");
   }
   const feedback = turnFeedback();
-  if (feedback) panel.append(feedback);
-  panel.append(stageMap(run, panel));
+  const { view, guide } = stageMap(run, panel);
+  const tools = element("div", "", "play-tools");
   chapterNotice(panel);
   if (run.nextChoice) {
+    if (forkNote) panel.append(forkNote);
+    panel.append(view);
     const beat = save.preferences.roles || !run.nextChoice.temptation ? cardStories[run.cardId].moments[run.nextChoice.id] : null;
     if (beat) panel.append(element("p", beat, "story-beat"));
-    showChoices(panel, run.nextChoice, run);
-    panel.append(timeline(run, "回看已经发生的事"));
+    showChoices(panel, tools, run.nextChoice, run);
+    tools.append(timeline(run, "回看已经发生的事"));
   } else {
-    ending(panel, context);
+    if (inBowl > 0 && run.cardId !== "L01") {
+      const target = run.input.goalMinor;
+      const state = !target ? "fed" : inBowl >= target ? "ready" : inBowl >= Math.ceil(target / 2) ? "half" : "fed";
+      panel.append(gameScene("coop", { effect: sceneMotion?.goalAdded ? "feed" : undefined, state }));
+    } else panel.append(view);
+    ending(panel, tools, context);
   }
+  if (feedback) tools.append(feedback);
+  tools.append(guide);
   const changes = element("div", "", "actions utility");
   for (const [key, value] of Object.entries(card.variants)) {
     if (run.input.variant !== key && key !== "custom-attendance") {
@@ -1116,8 +1264,10 @@ function renderPlay() {
   for (const [index, branch] of group.branches.entries()) {
     if (branch.id !== active.id) changes.append(button("打开第 " + (index + 1) + " 局", () => perform(() => selectBranch(save, branch.id), "play")));
   }
-  changes.append(button("模拟鸡舍", () => show("coop")), button("暂停，回到演练首页", () => show("home")));
-  panel.append(changes);
+  if (run.nextChoice) changes.append(button("模拟鸡舍", () => show("coop")));
+  changes.append(button("暂停，回到演练首页", () => show("home")));
+  tools.append(changes);
+  panel.append(playDrawer(tools));
   attach(panel, title);
 }
 
@@ -1127,19 +1277,19 @@ function renderCoop() {
   const active = selectedRun(save);
   const simulation = active?.run.input.wish ? active : findStoryRun((run) => Boolean(run.input.wish)) ?? active;
   const runId = simulation?.group.id;
-  panel.append(element("p", "平行世界 · 模拟鸡舍", "meta"), title);
+  const branchNumber = simulation && simulation.group.branches.findIndex(({ id }) => id === simulation.active.id) + 1;
+  panel.append(element("p", "平行世界 · 模拟鸡舍" + (branchNumber ? " · 第 " + branchNumber + " 局" : ""), "meta"), title);
   chapterNotice(panel);
   if (simulation?.run.input.wish) panel.append(element("p", simulation.run.input.wish, "kicker"));
   const practiceMinor = save.allocations.filter(({ branchId }) => branchId === null).reduce((sum, { minor }) => sum + minor, 0);
-  const currentMinor = simulation ? save.allocations.filter(({ branchId }) => branchId === simulation.active.id)
-    .reduce((sum, { minor }) => sum + minor, 0) : practiceMinor;
+  const currentMinor = simulation ? branchSavings(simulation.active.id) : practiceMinor;
   const target = simulation?.run.input.goalMinor;
   panel.append(element("strong", "模拟小鸡已留存 " + amount(currentMinor) + (target ? " / " + amount(target) : ""), "balance"));
   const state = currentMinor === 0 ? "empty" : target && currentMinor >= target ? "ready" :
     target && currentMinor >= Math.ceil(target / 2) ? "half" : "fed";
-  const effect = simulation && sceneMotion?.practice ? undefined : sceneMotion?.effect;
+  const effect = sceneMotion?.effect;
   panel.append(gameScene("coop", { effect, state }),
-    element("p", { empty: "食盆空着，可以从一笔模拟留存开始。", fed: "小鸡吃到了第一口。", half: "已经攒到一半，愿望卡挂在窝边。", ready: "愿望金额已达成，出发牌点亮。" }[state], "muted"));
+    element("p", { empty: "食盆还空着，喂它一口试试。", fed: "小鸡吃到了第一口。", half: "已经攒到一半，愿望卡挂在窝边。", ready: "愿望金额已达成，出发牌点亮。" }[state], "muted"));
   if (target) {
     const bar = element("progress");
     bar.setAttribute("aria-label", "模拟小鸡的愿望进度");
@@ -1152,13 +1302,28 @@ function renderCoop() {
     if (sceneMotion?.practice) alternate.setAttribute("role", "status");
     panel.append(alternate);
   }
-  panel.append(element("p", "这里只用演练的钱。真实留存可以在工作台核对。", "muted"));
+  const priorMinor = simulation?.active.parentId ? branchSavings(simulation.active.parentId) : 0;
+  if (priorMinor > 0) {
+    const priorNumber = simulation.group.branches.findIndex(({ id }) => id === simulation.active.parentId) + 1;
+    panel.append(element("p", "第 " + priorNumber + " 局的小鸡仍留着 " + amount(priorMinor) + "。这里显示第 " + branchNumber + " 局。", "fork-origin"));
+  }
+  const tools = element("div", "", "play-tools");
   const form = element("form", "", "custom-setup");
   const error = element("p", "", "warning");
   error.setAttribute("role", "alert");
   const usable = allocationAvailable(save, false, runId);
   const practice = usable === 0;
   const limit = practice ? allocationAvailable(save, true) : usable;
+  const firstBite = Math.min(2000, limit, target && !practice ? Math.max(0, target - currentMinor) : limit);
+  const needsFirstBite = currentMinor === 0 && practiceMinor === 0 && firstBite > 0;
+  const next = element("div", "", "actions main-coop-action");
+  if (needsFirstBite) {
+    const feed = button("喂小鸡 " + amount(firstBite) + (practice ? " 练习金" : ""), () =>
+      perform(() => allocateSimulation(save, firstBite, practice, runId), "coop"), "primary");
+    next.append(feed);
+  } else next.append(button("试试小鸡怎么下蛋", () => visitChapter("four"), "primary"));
+  panel.append(next);
+  tools.append(element("p", "这里的小鸡只吃演练里的钱。", "muted"));
   if (limit) {
     form.append(element("p", practice ? "本局没有能留的钱。你可以另用 60 元模拟练习金。" :
       "本局可分配 " + amount(limit)));
@@ -1177,7 +1342,7 @@ function renderCoop() {
       perform(() => allocateSimulation(save, parseAmount(new FormData(form).get("minor")), practice, runId),
         "coop", (problem) => { error.textContent = problem.message; });
     });
-    panel.append(form);
+    tools.append(reveal("留其他金额", form));
   }
   if (save.allocations.length) {
     const allocations = element("ul", "", "history");
@@ -1189,13 +1354,14 @@ function renderCoop() {
       item.append(element("span", label), element("strong", amount(record.minor)));
       allocations.append(item);
     }
-    panel.append(reveal("查看模拟留存来源", allocations, () => earnEvidence("allocation")));
+    tools.append(reveal("查看模拟留存来源", allocations, () => earnEvidence("allocation")));
   }
-  panel.append(element("h2", "四章进度"), stampCards());
+  tools.append(element("h2", "四章进度"), stampCards());
   const actions = element("div", "", "actions");
-  actions.append(button("去做留蛋和孵回本金的练习", () => visitChapter("four"), "primary"),
-    button("返回演练首页", () => show("home")));
-  panel.append(actions);
+  if (needsFirstBite) actions.append(button("先试试小鸡怎么下蛋", () => visitChapter("four")));
+  actions.append(button("返回演练首页", () => show("home")));
+  tools.append(actions);
+  panel.append(playDrawer(tools));
   attach(panel, title);
 }
 
@@ -1359,7 +1525,7 @@ async function cloudBridge(action, control) {
 }
 
 function renderCloud() {
-  const panel = element("section", "", "panel");
+  const panel = element("section", "", "panel play-panel");
   if (!cloud?.run) {
     const title = heading("暂时无法显示演练明细");
     panel.append(element("p", "平行世界 · 先核验授权", "meta"), title,
@@ -1376,18 +1542,25 @@ function renderCloud() {
     element("strong", "演练可用余额 " + displayAmount(run.balanceMinor), "balance"),
     element("p", "来源核对时间 " + new Date(current.authorizedAsOf).toLocaleString("zh-CN"), "muted"));
   const feedback = turnFeedback();
-  if (feedback) panel.append(feedback);
-  panel.append(stageMap(run, panel));
+  const goal = wishStatus(run, current.activeBranchId);
+  const math = turnMath();
+  if (math) panel.append(math);
+  if (goal) panel.append(goal);
+  const { view, guide } = stageMap(run, panel);
+  const tools = element("div", "", "play-tools");
+  panel.append(view);
   if (run.nextChoice) {
     const beat = save.preferences.roles || !run.nextChoice.temptation ? cardStories[run.cardId].moments[run.nextChoice.id] : null;
     if (beat) panel.append(element("p", beat, "story-beat"));
-    showChoices(panel, run.nextChoice, run, (optionId, button) =>
+    showChoices(panel, tools, run.nextChoice, run, (optionId, button) =>
       cloudMutation("choices", { node_id: run.nextChoice.id, option_id: optionId }, button));
   }
+  if (feedback) tools.append(feedback);
+  tools.append(guide);
   if (run.shortfall) panel.append(element("p", "应付 " + amount(run.shortfall.dueMinor) + "，仍缺 " + amount(run.shortfall.missingMinor) + "，未扣款。", "warning"));
   if (run.missing) panel.append(element("p", run.missing.reason, "warning"));
-  if (run.status === "settled") panel.append(settleDetails(run));
-  panel.append(timeline(run, "回看这局的演练事件"));
+  if (run.status === "settled") tools.append(settleDetails(run));
+  tools.append(timeline(run, "回看这局的演练事件"));
   if (compareCloud) {
     const { result, previousRun } = compareCloud;
     const changes = element("ul", "", "history");
@@ -1395,7 +1568,7 @@ function renderCloud() {
       changes.append(element("li", change.label + " · " + displayAmount(change.differenceMinor, true)));
     }
     const label = result.sameConditions ? "变更的选择与差额" : "另一个情景的差额";
-    panel.append(element("h2", label), element("p", displayAmount(result.differenceMinor, true)),
+    tools.append(element("h2", label), element("p", displayAmount(result.differenceMinor, true)),
       changes, timeline(previousRun, "回看对比局"));
   }
   const actions = element("div", "", "actions");
@@ -1414,8 +1587,10 @@ function renderCloud() {
       actions.append(button("与第 " + (position + 1) + " 局比差额", () => showCloudCompare(branch.id)));
     }
   }
+  if (!run.nextChoice) panel.append(button("回到试玩首页", () => show("home"), "primary"));
   actions.append(button("暂停已授权演练", () => show("home")));
-  panel.append(element("p", card.title, "kicker"), actions);
+  tools.append(element("p", card.title, "kicker"), actions);
+  panel.append(playDrawer(tools));
   attach(panel, title);
 }
 
