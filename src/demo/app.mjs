@@ -1042,10 +1042,10 @@ function showChoices(panel, tools, current, run, onChoice) {
   }
   const actions = element("div", "", "actions choice-grid");
   actions.dataset.storyOptions = "";
-  const coatOrder = ["buy", "reserve", "skip", "cool"];
-  const options = current.id === "coat" && run.cardId === "Y01"
-    ? [...current.options].sort((first, second) => coatOrder.indexOf(first.id) - coatOrder.indexOf(second.id))
-    : current.options;
+  const choiceOrder = run.cardId === "Y01" ? {
+    shopping: ["one", "none", "bundle"], coat: ["buy", "reserve", "skip", "cool"],
+  }[current.id] : null;
+  const options = choiceOrder ? choiceOrder.map((id) => current.options.find((option) => option.id === id)) : current.options;
   for (const { id, label, costMinor } of options) {
     const action = button(label, (event) => selectStoryChoice(run, id, event.currentTarget, onChoice), "choice-card");
     if (current.id === "coat" && id === "cool") action.classList.add("option-secondary");
