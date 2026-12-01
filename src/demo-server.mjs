@@ -10,6 +10,9 @@ const assets = new Map([
   ["/demo.css", ["./demo/demo.css", "text/css"]],
   ["/app.mjs", ["./demo/app.mjs", "text/javascript"]],
   ["/game.mjs", ["./game.mjs", "text/javascript"]],
+  ["/scenarios.mjs", ["./scenarios.mjs", "text/javascript"]],
+  ["/game-save.mjs", ["./game-save.mjs", "text/javascript"]],
+  ["/simulation-worker.mjs", ["./demo/simulation-worker.mjs", "text/javascript"]],
 ]);
 
 const server = createServer(async (request, response) => {

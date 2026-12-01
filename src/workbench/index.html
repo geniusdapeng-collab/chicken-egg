@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>真实工作台 · 小鸡下蛋</title>
+  <link rel="stylesheet" href="/finance.css">
+  <script type="module" src="/finance.mjs"></script>
+</head>
+<body>
+  <header class="bar"><a href="/">小鸡下蛋</a><span class="world">真实世界</span><a href="/">去平行世界</a></header>
+  <main>
+    <section id="auth" hidden>
+      <h1>管我家的钱</h1>
+      <p>登录后，你能先看一张 14 天的现金日历，再决定怎样过这个月。</p>
+      <div class="split">
+        <form id="login">
+          <h2>登录</h2>
+          <label>邮箱<input name="email" type="email" autocomplete="username" required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" minlength="12" maxlength="256" required></label>
+          <button>进入工作台</button>
+        </form>
+        <form id="register">
+          <h2>建立个人空间</h2>
+          <label>怎样称呼你<input name="name" required maxlength="60" autocomplete="nickname"></label>
+          <label>邮箱<input name="email" type="email" autocomplete="email" required></label>
+          <label>密码<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+          <label class="check"><input name="adult" type="checkbox" required> 我已成年</label>
+          <button>建立空间</button>
+        </form>
+      </div>
+    </section>
+    <section id="setup" hidden>
+      <h1>从一个账本开始</h1>
+      <p>你可以先自己记，或接受已有的家庭邀请。</p>
+      <div class="split">
+        <form id="household"><h2>建立账本</h2><label>账本名称<input name="householdName" required maxlength="60" value="我的账本"></label><button>建立账本</button></form>
+        <form id="accept"><h2>接受邀请</h2><label>邀请码<input name="code" required maxlength="200"></label><button>接受邀请</button></form>
+      </div>
+    </section>
+    <div id="workspace" hidden>
+      <h1 id="desk-title">家庭工作台</h1>
+      <p id="home-status"></p>
+      <nav class="tabs" aria-label="真实世界导航">
+        <a href="#home">首页</a><a href="#intake">记一笔</a><a href="#ledger">账本</a><a href="#calendar">现金日历</a><a href="#plans">决策</a><a href="#goals">鸡舍</a><a href="#care">照护优先</a><a href="#reports">提醒和报告</a><a href="#settings">共享和设置</a><a href="#membership">会员与生活指南</a>
+      </nav>
+      <section id="home" data-panel>
+        <div class="split">
+          <article><h2>今天能用</h2><strong class="sum" id="available">—</strong><p id="next-due"></p><a class="button" href="#calendar">看接下来哪天最紧</a></article>
+          <article><h2>我的愿望</h2><p id="goal-summary"></p><a class="button" href="#goals">去看小鸡</a></article>
+        </div>
+        <h2>开始账户</h2><p>可用余额是起点。下一笔收入和房租等必付，可在下方一次填好。</p>
+        <form id="start-account">
+          <div class="split">
+            <label>账户名称<input name="name" maxlength="60" value="日用现金" required></label>
+            <label>实际可用余额（元）<input name="opening" type="number" min="0" step="0.01" required></label>
+            <label>下笔收入（元，可留空）<input name="income" type="number" min="0" step="0.01"></label>
+            <label>预计收入日期<input name="incomeDate" type="date"></label>
+            <label>必付事项<input name="dueTitle" maxlength="100" placeholder="如本月房租"></label>
+            <label>必付金额（元）<input name="due" type="number" min="0.01" step="0.01"></label>
+            <label>缴费日期<input name="dueDate" type="date"></label>
+          </div>
+          <button>保存资料并打开现金日历</button>
+        </form>
+      </section>
+      <section id="intake" data-panel hidden>
+        <h2>收件箱</h2>
+        <form id="conversation"><label>用一句话记账或查询<textarea name="text" maxlength="2000" required placeholder="昨晚超市付了 86.50 元"></textarea></label><button>交给管家</button></form>
+        <details><summary>识别截图或录音</summary>
+          <form id="media"><label>经你遮挡的图片或不超过 20 秒的 PCM WAV<input name="file" type="file" accept="image/png,image/jpeg,image/webp,audio/wav" required></label><label class="check"><input name="consent" type="checkbox" required> 同意把这一份材料提交给识别服务</label><button>识别并查看文字</button></form>
+        </details>
+        <form id="draft">
+          <h3>新建可修改草稿</h3>
+          <label>实际扣款或入账的账户<select name="accountId" data-accounts required></select></label>
+          <label>事项<input name="description" maxlength="160" required></label>
+          <label>日期<input name="date" type="date" data-today required></label>
+          <label>实际金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>类型<select name="kind"><option value="expense">支出</option><option value="income">收入</option><option value="interest">到账利息</option><option value="dividend">现金分红</option><option value="refund">退款或报销</option></select></label>
+          <label>原始凭证号（可选）<input name="sourceKey" maxlength="160"></label>
+          <label>关联计划号（可选）<input name="planId" maxlength="110"></label>
+          <label>关联原流水回执（更正或报销用）<input name="originalReceiptId" maxlength="110"></label>
+          <button>保存草稿</button>
+        </form>
+        <details><summary>导入账单</summary>
+          <form id="statement"><label>账户<select name="accountId" data-accounts required></select></label>
+          <label>格式<select name="format"><option value="chicken-egg-csv-v1">CSV（date,amount,kind,description,source_id）</option><option value="chicken-egg-tsv-cn-v1">制表符账单（日期、金额、类型、说明、凭证号）</option></select></label>
+          <label>文件<input name="file" type="file" accept=".csv,.tsv,text/plain" required></label><button>预览各行</button></form>
+          <div id="statement-results"></div>
+        </details>
+        <div id="draft-list" aria-live="polite"></div>
+      </section>
+      <section id="ledger" data-panel hidden>
+        <h2>已核实的流水</h2>
+        <form id="ledger-filter"><div class="split"><label>从<input type="date" name="from"></label><label>到<input type="date" name="to"></label></div><button>筛选</button></form>
+        <div id="ledger-list"></div>
+      </section>
+      <section id="calendar" data-panel hidden>
+        <h2>现金日历</h2>
+        <p>同一天先付款还是先到账不明确时，显示可能的日内最低点。</p>
+        <form id="forecast">
+          <label>起算日<input name="startDate" type="date" data-today required></label>
+          <label>天数<select name="days"><option>14</option><option>30</option><option>90</option></select></label>
+          <label>假设买入金额（元，可留空）<input name="amount" type="number" min="0.01" step="0.01"></label>
+          <label>预计买入日期<input name="purchaseDate" type="date"></label>
+          <label>已有计划需要延期时选择<select name="planId" id="forecast-plans"><option value="">不延后</option></select></label>
+          <label>新计划日期<input name="delayedDate" type="date"></label><button>查看现金走势</button>
+        </form>
+        <div id="forecast-result"></div>
+      </section>
+      <section id="bridge" data-panel hidden>
+        <h2>带回一个决定</h2>
+        <p>先核对日期和实际账户。预览还没有建计划。</p>
+        <form id="bridge-form">
+          <label>事项<input name="title" maxlength="160" required></label>
+          <label>预计金额（元）<input name="amount" type="number" min="0" step="0.01"></label>
+          <label>希望处理的日期<input name="dueDate" type="date" data-today required></label>
+          <label>现实账户<select name="accountId" data-accounts required></select></label>
+          <button>生成确认预览</button>
+        </form>
+        <div id="bridge-result"></div>
+      </section>
+      <section id="plans" data-panel hidden>
+        <h2>打算怎么做</h2>
+        <details><summary>花之前，先核对一下</summary>
+          <form id="decision">
+            <label>事项<input name="description" required maxlength="160"></label>
+            <label>用途<select name="purpose"><option value="unknown">还没想清</option><option value="discretionary">可先比较的购买</option><option value="essential">必要开支</option><option value="care">照护</option></select></label>
+            <label>账户<select name="accountId" data-accounts required></select></label>
+            <label>金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+            <label>准备哪天花<input name="date" type="date" data-today required></label>
+            <button>核对账上影响</button>
+          </form><div id="decision-result"></div>
+        </details>
+        <form id="plan">
+          <label>事项<input name="description" maxlength="160" required></label>
+          <label>计划账户<select name="accountId" data-accounts required></select></label>
+          <label>预计金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>计划日期<input name="date" type="date" data-today required></label>
+          <label>类型<select name="kind"><option value="expense">预计支出</option><option value="income">预计收入</option></select></label>
+          <label class="check"><input name="mandatory" type="checkbox"> 必付或到期义务</label>
+          <button>保存计划</button>
+        </form>
+        <div id="plan-list"></div>
+        <h3>进展</h3><div id="progress"></div>
+      </section>
+      <section id="goals" data-panel hidden>
+        <h2>愿望鸡舍</h2>
+        <form id="goal"><label>愿望<input name="name" maxlength="120" required></label>
+          <label>目标金额（元，可留空）<input name="amount" type="number" step="0.01" min="0.01"></label><button>建立愿望</button></form>
+        <div id="goal-list"></div>
+        <form id="allocation">
+          <h3>核对留存或取用</h3>
+          <label>愿望<select name="goalId" data-goals required></select></label>
+          <label>资金所在账户<select name="accountId" data-accounts required></select></label>
+          <label>金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>变动<select name="direction"><option value="in">核实已留存</option><option value="out">核实已取回</option></select></label>
+          <label>来源编号（取回时填原分配编号）<input name="sourceRef" maxlength="160"></label>
+          <button>确认资金归属</button>
+        </form>
+        <div id="egg-list"></div>
+        <form id="hatch">
+          <h3>用实际投入孵化</h3>
+          <label>收益蛋<select name="eggId" data-eggs required></select></label>
+          <label>愿望<select name="goalId" data-goals required></select></label>
+          <label>孵化金额（元）<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>本人已核实的再投入回执<input name="reinvestmentReceiptId" required maxlength="120"></label>
+          <button>核对投入回执</button>
+        </form>
+      </section>
+      <section id="care" data-panel hidden>
+        <h2>照护优先</h2><p>按需要先处理。你可以现在核对可用账户，晚些再记实际支出和收到的报销。</p>
+        <p id="care-balance"></p><a class="button" href="#intake">补记支出或报销</a>
+      </section>
+      <section id="reports" data-panel hidden>
+        <h2>提醒和报告</h2><div id="inbox-list"></div>
+        <form id="report">
+          <label>账户<select name="accountId" data-accounts required></select></label><label>从<input name="from" type="date" data-today required></label><label>到<input name="to" type="date" data-today required></label><button>看实际收支</button></form>
+        <div id="report-result"></div>
+        <form id="mandate">
+          <h3>交给管家定期提醒</h3>
+          <label>可读账户<select name="accountId" data-accounts required></select></label>
+          <label>提醒时刻<input name="schedule" type="time" value="08:30" required></label>
+          <label>授权截止日<input name="expiresOn" type="date" data-today required></label>
+          <label>事项<select name="purpose"><option value="due">必付款</option><option value="followup">到期回访</option><option value="low-balance">预计低于警戒线</option><option value="daily">日报</option><option value="weekly">周报</option><option value="monthly">月报</option><option value="annual">年报</option></select></label>
+          <label>低余额警戒线（元）<input name="floor" type="number" min="0" step="0.01"></label>
+          <button>签发此项定期委托</button>
+        </form>
+        <div id="mandate-list"></div>
+      </section>
+      <section id="settings" data-panel hidden>
+        <h2>共享和设置</h2>
+        <form id="invite"><label>受邀人邮箱<input name="email" type="email" required></label><button>生成家庭邀请</button></form>
+        <form id="grant"><label>家庭成员编号<input name="userId" required maxlength="110"></label><label>指定账户<select name="accountId" data-accounts required></select></label><label>权限<select name="permission"><option value="read">只读</option><option value="confirm">读、草稿及核对</option><option value="revoke">撤回</option></select></label>
+          <fieldset><legend>额外用途</legend>
+            <label class="check"><input type="checkbox" name="simulation"> 从这项余额复制演练起点</label>
+            <label class="check"><input type="checkbox" name="report"> 在个人报告中汇总</label>
+            <label class="check"><input type="checkbox" name="notification"> 按本人委托给提醒</label>
+            <label class="check"><input type="checkbox" name="export"> 允许导出相关记录</label>
+          </fieldset><button>更新这一项授权</button></form>
+        <div id="grant-list"></div>
+        <form id="prefs">
+          <label class="check"><input name="roleVoices" type="checkbox"> 听两位角色的语气</label><label class="check"><input name="mediaConsent" type="checkbox"> 允许识别经我核对并主动授权的单份材料</label>
+          <button>保存管家设置</button>
+        </form>
+        <form id="memory"><label>偏好名称<input name="name" maxlength="64" required></label><label>要记住的内容<input name="value" maxlength="240" required></label><button>保存偏好</button></form><div id="memory-list"></div>
+        <details><summary>连接 Sure</summary>
+          <p id="sure-status"></p>
+          <form id="sure"><label>本人 Sure API 密钥<input name="apiKey" type="password" autocomplete="off" required></label><button>核验连接</button></form>
+          <div id="sure-accounts"></div>
+        </details>
+        <form id="data-controls"><label>资料操作<select name="operation"><option value="export">下载本人当下可见账务</option><option value="simulation">清除云端模拟存档</option><option value="memories">清除偏好</option><option value="conversations">清除会话</option><option value="statements">清除导入预览</option></select></label><button>查看或按选定范围处理</button></form>
+      </section>
+      <section id="membership" data-panel hidden>
+        <h2>会员与生活指南</h2><div id="offers"></div>
+        <form id="redeem"><label>机构福利兑换码<input name="code" maxlength="120" required></label><button>核对并兑换</button></form>
+        <h3>生活指南</h3><div id="guide"></div>
+        <div id="commercial"></div>
+      </section>
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+    <button id="logout" type="button" hidden>退出个人空间</button>
+  </main>
+</body>
+</html>
