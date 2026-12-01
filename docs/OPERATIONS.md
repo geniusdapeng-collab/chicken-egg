@@ -16,7 +16,8 @@
 | `CHICKEN_EGG_ASYNC_SURE` | 设为 1 使用后台确认。须同时配置已批准的 Sure 连接和写入权限。原任务在关闭派发后仍可读。 |
 | `CHICKEN_EGG_ARTIFACT_KEY_BASE64` | 独立 32 字节随机密钥。配置后开放本人同意的原件暂存，服务和独立 Worker 使用同一密钥。下载需当前会话及短时凭证。 |
 | `CHICKEN_EGG_PUBLIC_FACTS_FILE` | 可选的经人工复核 JSON 目录，包含 `products`、`sources`、`facts`。未配置时无公开型号可查，现金试算可用。接入外部查询还须通过实例显式注入批准的查询端与原文验证端。 |
-| `DEEPSEEK_MEDIA_APPROVED`、`DEEPSEEK_API_KEY` | 默认为手工核对模式。按资料处理协议批准供应商，并取得成员对单份材料的同意后可开启。系统限额为每户每天 6 次尝试，并记录结果未知的请求。 |
+| `DEEPSEEK_MEDIA_APPROVED`、`DEEPSEEK_API_KEY` | 默认由本人在对话中核对附件文字。服务启用识别后，仍须本人对单份材料授权并核对识别结果。默认每名成员每天 6 次尝试，保留结果未知的原编号。 |
+| `CHICKEN_EGG_TEXT_APPROVED`、`CHICKEN_EGG_TEXT_ATTEMPTS_PER_HOUSEHOLD`、`DEEPSEEK_API_KEY` | 默认为关闭。已批准供应商、费用和数据处理后，设 `CHICKEN_EGG_TEXT_APPROVED=1` 并配置家庭每日最多尝试次数。用户逐轮同意后，低置信的单条原话才可发给模型。额度独立于媒体识别，按上海业务日计算。候选只建议读什么，由本人选择后交给现有账务工具。 |
 | `COMMERCE_FIXTURE_ENABLED`、`COMMERCE_FIXTURE_SECRET` | 合成商业闭环。只能在本机演练配置启用。测试不使用支付网络与真实资金。 |
 
 默认启动脚本不启用付款、外部通知、市场事件源、机构合作或公开应用入驻。 站外提醒还需要获准的发送端、可信的本人订阅绑定和撤回入口。产品服务与独立 Worker 支持注入外部通知配置。默认服务没有外发权限。同一事项可分别显示站内处理和站外受理状态。商业代码接受由运行环境提供的批准方案、版本化报价和提供方签名契约。每个真实渠道须完成对应凭证和契约验收后，在应用组装时用受控配置传入。
@@ -26,6 +27,7 @@
 | 操作 | 接口 | 成功证据与恢复 |
 | --- | --- | --- |
 | 本人进入和选择账户 | `/v1/auth/session`、`/v1/home`、`/v1/account-grants` | 可见范围按当前成员和账户授予判定。撤回后旧预览、游戏衍生数据、导出和报告接口重新校验。 |
+| 家庭管家对话 | `/v1/conversations/active` 与 `/v1/conversations/:id/turns` | 原轮次支持按客户端编号重试或游标续读。一个任务可交给多个岗位，针对缺项继续同一件事，历史账卡回读时校验当前授权。真实入账仍由冻结草稿及本人点击确认。 |
 | 演练带回 | `/v1/bridge-previews` 与同资源确认 | 记录预览号和来源。旧金额或授权变化要求重新预览，同一意图幂等确认。 |
 | 核实入账 | `/v1/drafts/:id/confirm` | 本地确认返回回执。启用异步 Sure 时先回原任务和 202，经账户授权、原地址、租约及逐笔详情核验才形成回执。原账交易已核和余额已校准分别显示。 |
 | 站内提醒 | `/v1/mandates`、`/v1/inbox`、`/v1/reminder-preferences` | 同一到期或回访事项合并授权。晚到的已读回执不能覆盖办结。偏好按本人、用途和上海时区生效。 |
@@ -57,4 +59,4 @@ node scripts/data-snapshot.mjs restore /absolute/new-backup /absolute/new-restor
 4. 由招募及授权人员建立 20–30 户封测，观察完整账期。记录达到截止、分母、放弃或暂停的真实结果。
 5. 付费、发布应用、外部推送、公开行情和金融伙伴逐个开通与验收，保留渠道批准、签名回执、撤回和停止入口。依赖生产权限的步骤在本地点测的结果标作合成。
 
-Sure 适配依据[固定快照的官方交易 API 文档](https://github.com/we-promise/sure/blob/89caf7317398ebf1cc21b75649dcacfdeeb5c857/docs/api/transactions.md)。本机持久层使用 [Node.js SQLite](https://nodejs.org/docs/latest-v24.x/api/sqlite.html)。外部识别使用经批准的 [DeepSeek OCR](https://api-docs.deepseek.com/api/ocr/) 和 [ASR](https://api-docs.deepseek.com/api/asr/)。
+Sure 适配依据[固定快照的官方交易 API 文档](https://github.com/we-promise/sure/blob/89caf7317398ebf1cc21b75649dcacfdeeb5c857/docs/api/transactions.md)。本机持久层使用 [Node.js SQLite](https://nodejs.org/docs/latest-v24.x/api/sqlite.html)。外部媒体识别采用 [DeepSeek OCR](https://api-docs.deepseek.com/api/ocr/) 和 [ASR](https://api-docs.deepseek.com/api/asr/)。文字候选依据 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [JSON Output](https://api-docs.deepseek.com/guides/json_mode/)。

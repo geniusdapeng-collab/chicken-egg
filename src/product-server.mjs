@@ -11,6 +11,8 @@ import { createHarness } from "./service/harness.mjs";
 import { createExternalNotifications } from "./service/external-notifications.mjs";
 import { createIdentity } from "./service/identity.mjs";
 import { createDecisions } from "./service/decisions.mjs";
+import { createDialogue } from "./service/dialogue-manager.mjs";
+import { createSemanticIntent } from "./service/dialogue-semantic.mjs";
 import { createMandates } from "./service/mandates.mjs";
 import { createPilotMetrics } from "./service/pilot-metrics.mjs";
 import { createPublicProductEvidence } from "./service/public-product-evidence.mjs";
@@ -22,7 +24,8 @@ import { createSure } from "./service/sure.mjs";
 import { runAccountingPolling, runExternalPolling, runMandatePolling } from "./worker.mjs";
 
 export function createProduct({ database = {}, publicOrigin, allowRegistration = false, logger = console,
-  clock = () => new Date(), sureConfig = {}, accountingEnabled = false, externalNotificationConfig, assistantConfig = {}, artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
+  clock = () => new Date(), sureConfig = {}, accountingEnabled = false, externalNotificationConfig, assistantConfig = {}, textModelConfig = {},
+  artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
   if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOrigin.startsWith("https://"))) {
     throw new Error("PUBLIC_ORIGIN 必须是 HTTPS origin");
   }
@@ -47,6 +50,8 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
     providerGate: (context) => externalNotifications?.providerGate(context) === true });
   externalNotifications = createExternalNotifications({ ...externalNotificationConfig, store, preferences, clock });
   const mandates = createMandates(store, finance, { clock, preferences });
+  const semantic = createSemanticIntent({ ...textModelConfig, store, clock });
+  const dialogue = createDialogue({ store, finance, mandates, assistant, semantic, clock });
   const harness = createHarness({ store, finance, assistant, mandates, clock });
   const pilot = pilotConfig && createPilotMetrics({ ...pilotConfig, store, finance, clock });
   const privacy = createPrivacyLifecycle({ store, finance, artifacts, clock });
@@ -63,7 +68,7 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
     return { id: household.id, canManage: member.role === "owner" && !member.removedAt };
   };
   const commerce = commerceFactory({ store, clock, householdOf });
-  const apiRoutes = buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock, commerce, logger });
+  const apiRoutes = buildRoutes({ identity, store, finance, assistant, dialogue, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock, commerce, logger });
   const server = productHttp({ identity, apiRoutes, origin: publicOrigin, logger });
   server.once("close", () => {
     store.close();
@@ -93,6 +98,9 @@ async function launch(env) {
     accountingEnabled: env.CHICKEN_EGG_ASYNC_SURE === "1",
     artifactConfig: env.CHICKEN_EGG_ARTIFACT_KEY_BASE64 ? { encryptionKey: Buffer.from(env.CHICKEN_EGG_ARTIFACT_KEY_BASE64, "base64") } : undefined,
     assistantConfig: { apiKey: env.DEEPSEEK_MEDIA_APPROVED === "1" ? env.DEEPSEEK_API_KEY : undefined },
+    textModelConfig: env.CHICKEN_EGG_TEXT_APPROVED === "1" ? {
+      apiKey: env.DEEPSEEK_API_KEY, limitPerDay: Number(env.CHICKEN_EGG_TEXT_ATTEMPTS_PER_HOUSEHOLD),
+    } : undefined,
     publicEvidenceConfig: env.CHICKEN_EGG_PUBLIC_FACTS_FILE ? JSON.parse(readFileSync(env.CHICKEN_EGG_PUBLIC_FACTS_FILE, "utf8")) : {},
     pilotConfig: env.CHICKEN_EGG_PILOT_ENABLED === "1" ? {
       analystActors: (env.CHICKEN_EGG_PILOT_ANALYSTS ?? "").split(",").map((item) => item.trim()).filter(Boolean),

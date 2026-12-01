@@ -19,5 +19,7 @@
 基础账务通过独立适配器对接 [Sure](https://github.com/we-promise/sure)。游戏、任务与账务的身份分别授权。独立适配器和目标分配均按项目执行计划逐步交付。项目的原创代码采用 MIT。使用或修改 Sure 时遵守其[许可证](https://github.com/we-promise/sure/blob/89caf7317398ebf1cc21b75649dcacfdeeb5c857/LICENSE)。
 
 - [详细执行计划](EXECUTION-PLAN.md)
+- [MRD、PRD 与产品差距审计](MRD-PRD-GAP-AUDIT.md)
+- [消费练习的十一张关卡](CONSUMER-PRACTICE.md)
 - [20 条可复算的设计账例](LEDGER-BASELINE.md)
 - [开发工单](https://github.com/geniusdapeng-collab/chicken-egg/issues)
