@@ -133,6 +133,9 @@ input:not([type=checkbox]), select {
 }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--dark); }
 progress { accent-color: var(--dark); width: min(100%, 450px); }
+.pilot-observation { max-width: 852px; margin-inline: auto; padding: 0 17px 6px; color: #4d6253; font-size: .875rem; }
+.pilot-observation .actions { margin: 7px 0; }
+.pilot-observation #pilot-status:empty { display: none; }
 .site-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; padding: 9px 17px 23px; max-width: 852px; margin-inline: auto; color: #4d6253; font-size: .875rem; }
 @media (max-width: 500px) {
   .top-bar { padding-inline: 13px; gap: 3px 7px; }

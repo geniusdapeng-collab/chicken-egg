@@ -1,5 +1,6 @@
 import { add, advance, amount, businessDate, entity, fail, id, instant, keyOnce, listOf, opaque, optionalText, text, versioned } from "./common.mjs";
-import { accessAccount, can, rawBalance, receiptFor, scopedAccounts } from "./ledger.mjs";
+import { accessAccount, can, receiptFor, scopedAccounts } from "./ledger.mjs";
+import { balanceProjection, conditionAvailable, latestCalibration, movementAtCalibration } from "./balances.mjs";
 
 function ownerPlan(state, actor, planId, nowISO) {
   const plan = entity(state.plans, opaque(planId));
@@ -192,13 +193,14 @@ export function sharePlan(state, actor, input, nowISO) {
   return planView(state, plan, actor, nowISO);
 }
 
-function line(openingMinor, entries, dates, floorMinor) {
+function line(openingMinor, entries, dates, floorMinor, resets = new Map()) {
   let closing = openingMinor;
   let worst = openingMinor;
   let best = openingMinor;
   let minimumOn = dates[0];
   const days = dates.map((date) => {
-    const start = closing;
+    const calibrates = resets.has(date);
+    const start = calibrates ? resets.get(date) : closing;
     const items = entries.filter((event) => event.date === date);
     const sumsIn = add(...items.filter(({ signedMinor }) => signedMinor >= 0).map(({ signedMinor }) => signedMinor));
     const sumsOut = add(...items.filter(({ signedMinor }) => signedMinor < 0).map(({ signedMinor }) => signedMinor));
@@ -216,13 +218,13 @@ function line(openingMinor, entries, dates, floorMinor) {
     closing = start === null ? null : add(start, sumsIn, sumsOut);
     const dayWorst = start === null ? null : allKnown ? exactMin : add(start, sumsOut);
     const dayBest = start === null ? null : allKnown ? exactMin : Math.min(start, closing);
-    if (worst !== null && dayWorst < worst) {
+    if (dayWorst !== null && (worst === null || dayWorst < worst)) {
       worst = dayWorst;
       minimumOn = date;
     }
-    if (best !== null) best = Math.min(best, dayBest);
+    if (dayBest !== null) best = best === null ? dayBest : Math.min(best, dayBest);
     return {
-      date, openingMinor: start, closingMinor: closing, minimumMinor: dayWorst,
+      date, openingMinor: start, closingMinor: closing, minimumMinor: dayWorst, calibrationApplied: calibrates,
       bestOrderMinimumMinor: dayBest, orderUnknown: !allKnown && sumsIn > 0 && sumsOut < 0,
       shortfallMinor: dayWorst === null ? null : Math.max(0, -dayWorst),
       floorGapMinor: dayWorst === null ? null : Math.max(0, add(floorMinor, -dayWorst)), events: items,
@@ -250,16 +252,36 @@ export function forecast(state, actor, input, nowISO, date) {
   const accounts = scopedAccounts(state, actor, input, nowISO, "view", input.purpose).filter((account) => account.kind === "cash");
   const allowedIds = new Set(accounts.map(({ id }) => id));
   const detailsAllowed = new Set(accounts.filter((account) => can(state, actor, account, "transactions", nowISO, input.purpose)).map(({id}) => id));
-  const checkedOpenings = accounts.map((account) => {
-    const opening = rawBalance(state, account, start, true);
-    return [account.id, opening === null ? null : add(opening, -account.frozenMinor, -account.reserveMinor)];
+  const accountContexts = accounts.map((account) => {
+    const resets = new Map();
+    const covered = new Map();
+    const uncertainOn = [];
+    for (const on of dates) {
+      const anchor = latestCalibration(account, on);
+      covered.set(on, anchor);
+      if (anchor?.asOf !== on) continue;
+      const projection = balanceProjection(state, account, on);
+      const anchorValue = anchor.balanceMinor === null || projection.pendingReceiptIds.length ?
+        null : add(anchor.balanceMinor, -projection.frozenMinor, -projection.reserveMinor);
+      if (projection.pendingReceiptIds.length) uncertainOn.push(on);
+      resets.set(on, anchorValue);
+    }
+    const opening = resets.has(start) ? resets.get(start) : conditionAvailable(balanceProjection(state, account, start, true));
+    return { accountId: account.id, opening, resets, covered, uncertainOn };
   });
-  const unknownIds = checkedOpenings.filter(([, value]) => value === null).map(([accountId]) => accountId);
+  const notionById = new Map(accountContexts.map((context) => [context.accountId, context]));
+  const included = (row, leg) => {
+    const context = notionById.get(leg.accountId);
+    return context && movementAtCalibration(row, context.covered.get(row.date), leg.accountId) === "subsequent";
+  };
+  const unknownIds = accountContexts.filter(({opening}) => opening === null).map(({accountId}) => accountId);
   const useTemporary = Object.hasOwn(input, "openingMinor");
+  const knownOpeningMinor = accountContexts.some(({opening}) => opening !== null) ? add(...accountContexts.map(({opening}) => opening ?? 0)) : null;
   const openingMinor = useTemporary ? (input.openingMinor == null ? null : amount(input.openingMinor, { signed: true })) :
-    accounts.length && unknownIds.length !== accounts.length ? add(...checkedOpenings.map(([, value]) => value ?? 0)) : null;
+    unknownIds.length ? null : knownOpeningMinor;
   const options = listPlans(state, actor, { purpose: input.purpose }, nowISO).plans.filter((plan) => !plan.shared && plan.status === "scheduled" &&
-    plan.kind !== "reminder" && (!plan.accountId || allowedIds.has(plan.accountId)));
+    plan.kind !== "reminder" && (!plan.accountId || allowedIds.has(plan.accountId)) &&
+    (!input.knownObligationsOnly || plan.mandatory && plan.kind === "expense" && plan.certainty === "confirmed"));
   const baselinePlans = options.filter((plan) => plan.certainty !== "candidate" && plan.remainingMinor > 0)
     .map((plan) => ({
       id: plan.id, accountId: plan.accountId, date: plan.date, description: plan.description,
@@ -269,7 +291,7 @@ export function forecast(state, actor, input, nowISO, date) {
   const visibleFacts = state.transactions.filter((row) => row.legs.some((leg) => detailsAllowed.has(leg.accountId)));
   const redactedMovements = new Map();
   for (const row of state.transactions.filter((item) => item.date >= start && item.date <= dates.at(-1))) {
-    for (const leg of row.legs.filter((item) => allowedIds.has(item.accountId) && !detailsAllowed.has(item.accountId))) {
+    for (const leg of row.legs.filter((item) => !detailsAllowed.has(item.accountId) && included(row, item))) {
       const key = `${leg.accountId}:${row.date}`;
       const amountBefore = redactedMovements.get(key)?.signedMinor ?? 0;
       redactedMovements.set(key, { id: null, accountId: leg.accountId, date: row.date, description: "仅余额授权的核对变化",
@@ -278,7 +300,7 @@ export function forecast(state, actor, input, nowISO, date) {
   }
   const actualEvents = visibleFacts.filter((row) => row.date >= start && row.date <= dates.at(-1))
     .flatMap((row) => {
-      const legs = row.legs.filter((leg) => detailsAllowed.has(leg.accountId));
+      const legs = row.legs.filter((leg) => detailsAllowed.has(leg.accountId) && included(row, leg));
       if (!legs.length) return [];
       const aggregate = add(...legs.map(({ signedMinor }) => signedMinor));
       return [{ id: row.id, accountId: legs.length === 1 ? legs[0].accountId : null, date: row.date,
@@ -286,7 +308,7 @@ export function forecast(state, actor, input, nowISO, date) {
         occurredAt: row.occurredAt, source: "fact", mandatory: false }];
     });
   const actualPerAccount = visibleFacts.filter((row) => row.date >= start && row.date <= dates.at(-1))
-    .flatMap((row) => row.legs.filter((leg) => detailsAllowed.has(leg.accountId)).map((leg) => ({
+    .flatMap((row) => row.legs.filter((leg) => detailsAllowed.has(leg.accountId) && included(row, leg)).map((leg) => ({
       id: row.id, accountId: leg.accountId, date: row.date, description: row.legs.length > 1 ? "已入账账户调拨" : detailsAllowed.has(leg.accountId) ? row.description : "已核对变动",
       signedMinor: leg.signedMinor, occurredAt: row.occurredAt, source: "fact", mandatory: false,
     })));
@@ -306,17 +328,33 @@ export function forecast(state, actor, input, nowISO, date) {
   const scenarioPlans = [...baselinePlans.flatMap((item) => replace.has(item.id) ? replace.get(item.id) ?? [] : item), ...added];
   const noStart = openingMinor === null;
   const permittedBalanceChanges = [...redactedMovements.values()];
+  const accountLines = accountContexts.map(({accountId, opening, resets}) => ({ accountId,
+    baseline: line(opening, [...actualPerAccount, ...permittedBalanceChanges, ...baselinePlans].filter((row) => row.accountId === accountId), dates, floorMinor, resets),
+    scenario: line(opening, [...actualPerAccount, ...permittedBalanceChanges, ...scenarioPlans].filter((row) => row.accountId === accountId), dates, floorMinor, resets),
+  }));
+  function combined(kind, plans) {
+    const unassignedPlans = plans.filter((row) => !row.accountId);
+    const aggregateResets = new Map();
+    if (!useTemporary) {
+      let unassignedMinor = 0;
+      for (const [index, date] of dates.entries()) {
+        if (accountContexts.some((context) => context.resets.has(date))) {
+          const amounts = accountLines.map((row) => row[kind].days[index].openingMinor);
+          aggregateResets.set(date, amounts.includes(null) ? null : add(unassignedMinor, ...amounts));
+        }
+        unassignedMinor = add(unassignedMinor, ...unassignedPlans.filter((row) => row.date === date).map((row) => row.signedMinor));
+      }
+    }
+    return line(openingMinor, [...actualEvents, ...permittedBalanceChanges, ...plans], dates, floorMinor, aggregateResets);
+  }
+  const unsettled = accountContexts.flatMap(({accountId, uncertainOn}) => uncertainOn.map((on) => ({accountId,on})));
   return { asOf: nowISO, version: state.version, dataVersion: state.version, startDate: start, days: count,
-    baseline: line(openingMinor, [...actualEvents, ...permittedBalanceChanges, ...baselinePlans], dates, floorMinor),
-    scenario: line(openingMinor, [...actualEvents, ...permittedBalanceChanges, ...scenarioPlans], dates, floorMinor),
-    accountLines: checkedOpenings.map(([accountId, opening]) => ({ accountId,
-      baseline: line(opening, [...actualPerAccount, ...permittedBalanceChanges, ...baselinePlans].filter((row) => row.accountId === accountId), dates, floorMinor),
-      scenario: line(opening, [...actualPerAccount, ...permittedBalanceChanges, ...scenarioPlans].filter((row) => row.accountId === accountId), dates, floorMinor),
-    })),
+    baseline: combined("baseline", baselinePlans), scenario: combined("scenario", scenarioPlans), accountLines,
     coverage: {
-      complete: !noStart && !unknownIds.length && options.every((plan) => plan.remainingMinor !== null),
-      source: useTemporary ? "self-reported scenario" : "ledger", unknownAccountIds: unknownIds,
-      missing: [...noStart ? ["opening balance"] : [], ...options.some((plan) => plan.remainingMinor == null) ? ["amount on scheduled item"] : []],
+      complete: !noStart && !unknownIds.length && !unsettled.length && options.every((plan) => plan.remainingMinor !== null),
+      source: useTemporary ? "self-reported scenario" : "ledger", unknownAccountIds: unknownIds, knownOpeningMinor, unsettled,
+      missing: [...noStart ? ["opening balance"] : [], ...unsettled.length ? ["same-day receipt order"] : [],
+        ...options.some((plan) => plan.remainingMinor == null) ? ["amount on scheduled item"] : []],
       candidates: options.filter((plan) => plan.certainty === "candidate"),
       overdue: baselinePlans.filter((plan) => plan.date < start),
     },

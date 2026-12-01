@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { createProduct } from "../src/product-server.mjs";
+import { newSave } from "../src/game-save.mjs";
 
 const point = () => new Date("2026-12-01T02:00:00.000Z");
 async function system(options = {}) {
@@ -119,9 +120,94 @@ test("T24: 真实工作台、公开试玩、私有存档和退出", async (t) =>
   assert.match((await request("/finance")).result, /真实世界/);
   assert.equal((await request("/finance.mjs")).status, 200);
   assert.equal((await request("/v1/simulation-saves/main")).status, 401);
-  await account(request, "local-mirror@example.test");
+  const cash = await account(request, "local-mirror@example.test");
   assert.equal((await request("/v1/simulation-saves/main")).result.version, 0);
   assert.equal((await request("/v1/simulation-saves/main", { expectedVersion: 0, save: { world: "real", accountId: "bank" } }, "PUT")).status, 422);
+  const firstSave = { expectedVersion: 0, save: newSave() };
+  assert.equal((await request("/v1/simulation-saves/main", firstSave, "PUT")).status, 200);
+  const snapshot = { account_ids: [cash.id], allowed_fields: ["opening_balance_minor"] };
+  const newSnapshot = await request("/v1/game/snapshots", snapshot, "POST", "snapshot-before-erase");
+  assert.equal(newSnapshot.status, 201, JSON.stringify(newSnapshot));
+  assert.equal((await request("/v1/privacy/erasure-requests", { scope: "simulation" })).status, 201);
+  assert.equal((await request("/v1/simulation-saves/main", firstSave, "PUT")).status, 410);
+  assert.equal((await request("/v1/game/snapshots", snapshot, "POST", "snapshot-before-erase")).status, 410);
+  assert.equal((await request("/v1/simulation-saves/fresh", firstSave, "PUT")).status, 200);
   assert.equal((await request("/v1/auth/logout", {})).status, 200);
   assert.equal((await request("/v1/home")).status, 401);
+});
+
+test("product routes preserve the paid receipt when importing another format, calibrating and erasing personal data", async (t) => {
+  const app = await system();
+  t.after(() => app.close());
+  const owner = browser(app.url);
+  const other = browser(app.url);
+  const cash = await account(owner, "integration-owner@example.test");
+  await account(other, "integration-other@example.test", 200);
+  const path = "/v1/intakes";
+  const record = { schema: "chicken-egg-booked-json-v1", transactions: [{
+    currency: "CNY", status: "settled", posted_on: "2026-12-01", posted_at: "2026-12-01T09:30:00+08:00",
+    direction: "debit", amount_minor: 10000, description: "合成已付", receipt_id: "source-integration",
+  }] };
+  const payload = { type: "statement", format: "auto", accountId: cash.id,
+    content: Buffer.from(JSON.stringify(record)).toString("base64") };
+  assert.equal((await other(path, payload)).status, 404);
+  const { result: statement } = await owner(path, payload);
+  assert.equal(statement.rows[0].state, "ready");
+  const { result: { drafts: [{ draft }] } } = await owner(`/v1/intakes/${statement.id}/drafts`, { ids: [statement.rows[0].id] });
+  assert.equal((await owner("/v1/balances")).result.totalAvailableMinor, 420000);
+  const { result: paid } = await owner(`/v1/drafts/${draft.id}/confirm`, { version: draft.version, confirmDigest: draft.confirmDigest });
+  assert.equal((await owner("/v1/balances")).result.totalAvailableMinor, 410000);
+  const duplicate = await owner(path, { type: "statement", accountId: cash.id, format: "auto",
+    text: "date,amount,kind,description,source_id\n2026-12-01,100,expense,合成已付,source-integration" });
+  assert.equal(duplicate.result.rows[0].state, "matched");
+  assert.equal(duplicate.result.rows[0].receiptId, paid.receiptId);
+  assert.equal((await owner(`/v1/intakes/${duplicate.result.id}/drafts`, { ids: [duplicate.result.rows[0].id] })).status, 422);
+
+  const original = (await owner("/v1/balances")).result.accounts[0];
+  const calibrate = `/v1/accounts/${cash.id}/balance-calibrations`;
+  const update = { balanceMinor: 415000, version: original.version, asOf: "2026-12-01", coveredReceiptIds: [paid.receiptId] };
+  assert.equal((await owner(calibrate, { ...update, source: "sure" })).status, 422);
+  assert.equal((await owner(calibrate, update)).status, 201);
+  assert.equal((await owner("/v1/balances")).result.totalAvailableMinor, 415000);
+  assert.equal((await other(calibrate)).status, 404);
+  const { result: report } = await owner("/v1/reports", { accountIds: [cash.id], from: "2026-12-01", to: "2026-12-01" });
+  assert.equal(report.outgoing, 10000);
+  assert.equal((await owner("/v1/reports/" + report.id)).result.outgoing, 10000);
+  assert.equal((await other("/v1/reports/" + report.id)).status, 404);
+
+  const remember = { name: "试点偏好", value: "合成旧值" };
+  const { result: memory } = await owner("/v1/memories", remember, "POST", "remember-request");
+  const changed = await owner("/v1/memories/" + memory.id, { ...remember, value: "修正后的合成值", version: memory.version }, "PATCH");
+  assert.equal(changed.result.version, 2);
+  assert.equal((await owner("/v1/memories", remember, "POST", "remember-request")).result.value, "修正后的合成值");
+  const { result: task } = await owner("/v1/exports", {});
+  assert.equal((await owner(task.downloadUrl)).result.personal.memories[0].value, "修正后的合成值");
+  assert.equal((await other(task.downloadUrl)).status, 404);
+  await owner("/v1/privacy/erasure-requests", { scope: "memories" });
+  assert.equal((await owner("/v1/memories", remember, "POST", "remember-request")).status, 404);
+  const { result: clean } = await owner(task.downloadUrl);
+  assert.deepEqual(clean.personal.memories, []);
+  assert.equal(clean.financial.transactions[0].id, paid.receiptId);
+});
+
+test("T22: overlapping mandates keep one due card and late acknowledgements cannot undo resolution", async (t) => {
+  const app = await system();
+  t.after(() => app.close());
+  const request = browser(app.url);
+  const cash = await account(request, "double-mandate@example.test");
+  const scope = { accountIds: [cash.id], purposes: ["due"], expiresOn: "2026-12-02", schedule: "09:00" };
+  const first = (await request("/v1/mandates", scope)).result;
+  await request("/v1/mandates", scope);
+  await request("/v1/plans", { accountId: cash.id, description: "单一账单", amountMinor: 20000,
+    date: "2026-12-01", kind: "expense", mandatory: true });
+  assert.deepEqual(app.worker.tick(), { emitted: 1, failures: [] });
+  const { result: { items: [item] } } = await request("/v1/inbox");
+  await request("/v1/mandates/" + first.id, { version: first.version }, "DELETE");
+  const action = `/v1/notifications/${item.id}/actions`;
+  assert.equal((await request(action, { action: "resolved" })).result.state, "resolved");
+  assert.equal((await request(action, { action: "read" })).result.state, "resolved");
+  assert.equal((await request(action, { action: "dismissed" })).result.state, "dismissed");
+  assert.equal((await request(action, { action: "read" })).result.state, "dismissed");
+  assert.deepEqual(app.worker.tick(), { emitted: 0, failures: [] });
+  assert.deepEqual((await request("/v1/inbox")).result.items, []);
 });

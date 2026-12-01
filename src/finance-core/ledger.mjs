@@ -1,5 +1,6 @@
+import { balanceProjection, calibrationView, conditionAvailable, createCalibration } from "./balances.mjs";
 import { currencyCode } from "./portfolio.mjs";
-import { add, amount, businessDate, digest, entity, fail, id, instant, keyOnce, listOf, opaque, optionalText, text, useCurrency, versioned } from "./common.mjs";
+import { add, amount, businessDate, digest, entity, fail, id, instant, keyOnce, listOf, opaque, optionalText, text, today as businessToday, useCurrency, versioned } from "./common.mjs";
 
 const ACCOUNT_KINDS = new Set(["cash", "investment", "credit"]);
 const DRAFT_KINDS = new Set(["income", "expense", "transfer", "repayment", "refund", "yield", "external-in", "external-out", "reinvest", "reversal", "fee"]);
@@ -30,14 +31,19 @@ export function scopedAccounts(state, actor, input, nowISO, action = "view", pur
 }
 
 export function accountView(state, actor, account, on) {
-  const balanceMinor = rawBalance(state, account, on);
+  const project = balanceProjection(state, account, on);
+  const { balanceMinor, knownBalanceMinor, anchor, frozenMinor, reserveMinor, pendingReceiptIds } = project;
+  const isOwner = account.ownerId === actor;
   return {
     id: account.id, name: account.name, kind: account.kind, currency: account.currency,
-    ownerId: account.ownerId, isOwner: account.ownerId === actor, asOf: account.asOf,
-    source: account.source, analysisOnly: !!account.analysisOnly, balanceMinor, externalAccountId: account.ownerId === actor ? account.externalAccountId : null,
-    availableMinor: account.kind !== "cash" || balanceMinor === null ? (balanceMinor === null ? null : 0) : add(balanceMinor, -account.frozenMinor, -account.reserveMinor),
+    ownerId: account.ownerId, isOwner, asOf: anchor?.asOf ?? account.asOf, openingAsOf: account.asOf,
+    source: anchor?.source ?? account.source, analysisOnly: !!account.analysisOnly,
+    balanceMinor, knownBalanceMinor, balanceStatus: pendingReceiptIds.length ? "needs-reconciliation" : balanceMinor === null ? "unknown" : "known",
+    calibration: calibrationView(anchor, isOwner), pendingReceiptCount: pendingReceiptIds.length,
+    pendingReceiptIds: isOwner ? pendingReceiptIds : [], externalAccountId: isOwner ? account.externalAccountId : null,
+    availableMinor: account.kind === "cash" ? conditionAvailable(project) : balanceMinor === null ? null : 0,
     liabilityMinor: account.kind === "credit" && balanceMinor !== null ? Math.max(0, -balanceMinor) : 0,
-    frozenMinor: account.frozenMinor, reserveMinor: account.reserveMinor, version: account.version,
+    frozenMinor, reserveMinor, version: account.version,
   };
 }
 
@@ -70,11 +76,24 @@ export function createAccount(state, actor, input, date) {
 }
 
 export function rawBalance(state, account, on, beforeDay = false) {
-  if (account.openingMinor === null || on < account.asOf) return null;
-  return add(account.openingMinor, ...state.transactions.flatMap((entry) => {
-    if (entry.date < account.asOf || entry.date > on || (beforeDay && entry.date === on)) return [];
-    return entry.legs.filter((leg) => leg.accountId === account.id).map((leg) => leg.signedMinor);
-  }));
+  return balanceProjection(state, account, on, beforeDay).balanceMinor;
+}
+
+export function availableBalance(state, account, on) {
+  return conditionAvailable(balanceProjection(state, account, on));
+}
+
+export function calibrateBalance(state, actor, input, nowISO, currentDate) {
+  const account = accessAccount(state, actor, input.accountId, "view", nowISO);
+  const calibration = createCalibration(state, actor, account, input, nowISO, currentDate);
+  return { calibration: calibrationView(calibration, true), account: accountView(state, actor, account, currentDate) };
+}
+
+export function listCalibrations(state, actor, input, nowISO) {
+  const account = accessAccount(state, actor, input.accountId, "view", nowISO);
+  const rows = [...account.calibrations ?? []].sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.sequence - a.sequence);
+  return { accountId: account.id, version: account.version, asOf: nowISO,
+    calibrations: rows.map((row) => calibrationView(row, account.ownerId === actor)) };
 }
 
 export function normalizeDraft(state, actor, input, nowISO, prior = {}) {
@@ -104,6 +123,8 @@ export function normalizeDraft(state, actor, input, nowISO, prior = {}) {
     if (original.accountId !== account.id || original.date > date) fail("invalid_original_receipt", "退款或冲回须核对同一账户和原发生日期");
   }
   if (kind === "yield" && account.kind === "credit") fail("invalid_account_kind", "信用额度不能核对为到账现金收益");
+  const occurredAt = fields.occurredAt == null ? null : instant(fields.occurredAt);
+  if (occurredAt && businessToday(new Date(occurredAt)) !== date) fail("invalid_fact_instant", "到账时刻须属于交易业务日");
   return {
     accountId: account.id, targetAccountId, kind, date, amountMinor: amount(fields.amountMinor, { nonzero: true }),
     currency: useCurrency(fields.currency ?? account.currency),
@@ -112,7 +133,7 @@ export function normalizeDraft(state, actor, input, nowISO, prior = {}) {
     sourceKey: optionalText(fields.sourceKey, "来源业务编号", 180),
     categoryId: optionalText(fields.categoryId, "分类", 80),
     artifactId: optionalText(fields.artifactId, "凭证编号", 150),
-    occurredAt: fields.occurredAt == null ? null : instant(fields.occurredAt),
+    occurredAt,
     originalReceiptId, planId: fields.planId == null ? null : opaque(fields.planId),
     yieldComponent: kind === "yield" ? (fields.yieldComponent === "dividend" ? "dividend" : "interest") : null,
     automaticallyReinvested: kind === "yield" && fields.automaticallyReinvested === true,
@@ -175,7 +196,7 @@ export function postDraft(state, actor, draft, nowISO, today) {
   const fields = draft.fields;
   const account = accessAccount(state, actor, fields.accountId, "confirm", nowISO);
   if (fields.targetAccountId) accessAccount(state, actor, fields.targetAccountId, "confirm", nowISO);
-  if (fields.date > today) fail("future_fact", "未来日期应记录为计划");
+  if (fields.date > today || (fields.occurredAt && fields.occurredAt > nowISO)) fail("future_fact", "未来日期应记录为计划");
   const fieldHash = digest({
     amountMinor: fields.amountMinor, kind: fields.kind, date: fields.date,
     targetAccountId: fields.targetAccountId, originalReceiptId: fields.originalReceiptId,
@@ -226,9 +247,11 @@ export function getBalances(state, actor, input, nowISO, defaultDate) {
   const candidates = scopedAccounts(state, actor, input, nowISO, "view", input.purpose);
   const accounts = candidates.map((row) => accountView(state, actor, row, on));
   const cash = accounts.filter((account) => account.kind === "cash");
+  const knownAvailableMinor = cash.some((row) => row.availableMinor !== null) ? add(...cash.map((row) => row.availableMinor ?? 0)) : null;
   return {
     accounts, on, asOf: nowISO, version: state.version, dataVersion: state.version,
-    totalAvailableMinor: cash.some((row) => row.availableMinor !== null) ? add(...cash.map((row) => row.availableMinor ?? 0)) : null,
+    totalAvailableMinor: cash.every((row) => row.availableMinor !== null) ? knownAvailableMinor : null,
+    knownAvailableMinor,
     coverage: { knownAccountCount: cash.filter((row) => row.availableMinor !== null).length, unknownAccountIds: cash.filter((row) => row.availableMinor === null).map((row) => row.id) },
   };
 }

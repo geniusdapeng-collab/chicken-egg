@@ -33,6 +33,7 @@ export class Store {
   #owners;
   #clear;
   #removePrefix;
+  #scrubLegacyMemoryResponses;
   #writing = false;
 
   constructor(file) {
@@ -58,6 +59,10 @@ export class Store {
     this.#clear = this.#db.prepare("DELETE FROM product_records WHERE namespace=? AND owner=?");
     this.#removePrefix = this.#db.prepare("DELETE FROM product_records WHERE namespace=? AND owner=? AND substr(id, 1, length(?))=?");
     this.#remove = this.#db.prepare("DELETE FROM product_records WHERE namespace=? AND owner=? AND id=?");
+    this.#scrubLegacyMemoryResponses = this.#db.prepare(`UPDATE product_records
+      SET payload=json_set(payload,'$.response',json_extract(payload,'$.response.id'))
+      WHERE namespace='requests' AND owner=? AND id LIKE 'memory:%' AND json_type(payload,'$.response')='object'`);
+
   }
 
   get(namespace, owner, id) {
@@ -118,6 +123,8 @@ export class Store {
       return response;
     });
   }
+
+  scrubLegacyMemoryResponses(owner) { return this.#scrubLegacyMemoryResponses.run(owner).changes; }
 
   close() { this.#db.close(); }
 }

@@ -1,5 +1,5 @@
 import { add, amount, businessDate, entity, fail, id, keyOnce, opaque, text, useCurrency, versioned } from "./common.mjs";
-import { accessAccount, can, rawBalance, receiptFor } from "./ledger.mjs";
+import { accessAccount, availableBalance, can, receiptFor } from "./ledger.mjs";
 
 function ownGoal(state, actor, goalId) {
   const goal = entity(state.goals, opaque(goalId));
@@ -25,8 +25,8 @@ export function goalView(state, actor, goal, nowISO, date, purpose = "finance") 
     && visibleAccount(state, actor, entity(state.eggs, row.eggId).accountId, nowISO, purpose));
   const accounts = [...new Set([...allocations, ...hatches].map(({accountId}) => accountId))].map((accountId) => {
     const account = entity(state.accounts, accountId);
-    const balance = rawBalance(state, account, date);
-    return { accountId, coverageGapMinor: balance === null ? null : Math.max(0, add(reservedOn(state, accountId), -balance, account.frozenMinor, account.reserveMinor)) };
+    const balance = availableBalance(state, account, date);
+    return { accountId, coverageGapMinor: balance === null ? null : Math.max(0, add(reservedOn(state, accountId), -balance)) };
   });
   const withdrawn = state.movements.filter((row) => row.goalId === goal.id && row.direction === "out" && visibleAccount(state, actor, row.accountId, nowISO, purpose));
   const originalPrincipalMinor = add(...allocations.map(({ remainingMinor }) => remainingMinor));
@@ -102,9 +102,9 @@ export function allocateGoal(state, actor, input, nowISO, date) {
         const reversed = add(...state.transactions.filter((row) => row.originalReceiptId === sourceRef).map((row) => row.amountMinor));
         if (amountMinor > add(leg.signedMinor, -used, -reversed)) fail("allocation_exceeded", "同一来源凭证的未分配金额不足", 409);
       } else if (input.confirmed !== true) fail("missing_funding_confirmation", "同账户留存须本人确认");
-      const balance = rawBalance(state, account, date);
+      const balance = availableBalance(state, account, date);
       if (balance === null) fail("missing_balance", "缺少核对过的账户余额");
-      if (add(balance, -account.frozenMinor, -account.reserveMinor, -reservedOn(state, account.id)) < amountMinor) {
+      if (add(balance, -reservedOn(state, account.id)) < amountMinor) {
         fail("allocation_exceeded", "账户余额不能覆盖已有和本次留存", 409);
       }
       allocation = { id: id(), goalId: goal.id, actor, accountId: account.id, amountMinor, remainingMinor: amountMinor, sourceRef, date, at: nowISO };
@@ -136,8 +136,8 @@ export function moveAllocation(state, actor, input, nowISO, date) {
     const used = add(...state.allocations.filter((row) => row.sourceRef === tx.id && row.accountId === target.id).map((row) => row.remainingMinor));
     const reversed = add(...state.transactions.filter((row) => row.originalReceiptId === tx.id).map((row) => row.amountMinor));
     if (original.remainingMinor < amountMinor || add(tx.amountMinor, -used, -reversed) < amountMinor) fail("allocation_exceeded", "来源或转账余量不足", 409);
-    const balance = rawBalance(state, target, date);
-    if (balance === null || add(balance, -target.frozenMinor, -target.reserveMinor, -reservedOn(state, target.id)) < amountMinor) {
+    const balance = availableBalance(state, target, date);
+    if (balance === null || add(balance, -reservedOn(state, target.id)) < amountMinor) {
       fail("allocation_exceeded", "转入账户的可分配余额不足", 409);
     }
     original.remainingMinor -= amountMinor;
