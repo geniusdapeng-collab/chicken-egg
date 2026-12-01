@@ -39,7 +39,7 @@ function tryBridgeId(input) {
   return input;
 }
 
-export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, sure, clock = () => new Date(), commerce = [], logger = console }) {
+export function buildRoutes({ identity, store, finance, assistant, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock = () => new Date(), commerce = [], logger = console }) {
   const routes = [];
   const route = (method, path, run, { status, public: open } = {}) =>
     routes.push({ method, path: new RegExp(`^${path}$`), run, status, public: open });
@@ -147,31 +147,76 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     const fields = await data();
     return finance.updateDraft(actor, { ...fields, changes: normalizedDraft(fields.changes ?? {}), draftId: params.id, key: key() });
   });
-  route("POST", `/v1/drafts/${resource("id")}/confirm`, async ({ actor, data, key, params }) => {
+  route("GET", `/v1/drafts/${resource("id")}/accounting-task`, ({ actor, params }) =>
+    ({ task: accounting.forDraft(actor, params.id) }));
+  route("POST", `/v1/drafts/${resource("id")}/confirm`, async ({ actor, data, key, params, response }) => {
     const input = { ...await data(), draftId: params.id, key: key() };
     check(Number.isSafeInteger(input.version) && input.version >= 1 && /^[a-f0-9]{64}$/.test(input.confirmDigest ?? ""),
       422, "confirmation_required", "须核对并提交该草稿的版本与确认摘要");
+    const previous = accounting.forDraft(actor, input.draftId);
+    const replay = accounting.hasRequest(actor, input.key);
+    if (accounting.enabled && (previous || replay || finance.confirmationSource(actor, input) === "sure")) {
+      const result = accounting.submit(actor, input);
+      return respond(response, result.state === "posted" ? 200 : 202, result,
+        { "Location": result.status_url });
+    }
+    if (previous || replay) {
+      const result = replay ? accounting.readRequest(actor, input) : accounting.readDraftConfirmation(actor, input);
+      return respond(response, result.state === "posted" ? 200 : 202, result, { "Location": result.status_url });
+    }
     const prepared = finance.prepareConfirmation(actor, input);
     if (prepared.account.source === "sure") {
+      const currentGrant = () => finance.listGrants(actor).grants.find((row) => row.accountId === prepared.account.id && row.userId === actor);
+      const originalGrant = currentGrant();
+      const beforeDispatch = () => {
+        finance.confirmationSource(actor, input);
+        const grant = currentGrant();
+        check(grant?.id === originalGrant?.id && grant?.version === originalGrant?.version,
+          403, "accounting_authorization_changed", "原确认的账户授权已变化");
+      };
       const receipt = await guardSure().writeConfirmed(actor, { ...prepared.fields, id: prepared.draftId,
         sourceKey: prepared.sourceKey,
-      });
+      }, { beforeRead: beforeDispatch, beforeWrite: beforeDispatch, expectedRemoteAccountId: prepared.account.externalAccountId });
       return { ...finance.confirmDraft(actor, { ...input, remoteReceipt: receipt }), upstreamReceipt: receipt.id };
     }
     return finance.confirmDraft(actor, input);
   });
   route("GET", "/v1/transactions", ({ actor, url }) => finance.listTransactions(actor, dateOptions(url)));
   route("GET", `/v1/transactions/${resource("id")}`, ({ actor, params }) => finance.getTransaction(actor, { transactionId: params.id }));
+  const guardArtifacts = () => {
+    check(artifacts, 503, "private_artifacts_unavailable", "当前服务未开启原件留存");
+    return artifacts;
+  };
+  route("GET", "/v1/artifacts", ({ actor }) => ({ enabled: Boolean(artifacts), items: artifacts?.list(actor) ?? [] }));
+  route("POST", "/v1/artifacts", async ({ actor, request, key }) =>
+    guardArtifacts().create(actor, await readBody(request, statementEnvelopeLimit), key()), { status: 201 });
+  route("GET", `/v1/artifacts/${resource("id")}`, ({ actor, params }) => guardArtifacts().metadata(actor, params.id));
+  route("DELETE", `/v1/artifacts/${resource("id")}`, ({ actor, params }) => guardArtifacts().erase(actor, params.id));
+  route("POST", `/v1/artifacts/${resource("id")}/download-token`, ({ actor, params }) => guardArtifacts().issueDownload(actor, params.id));
+  route("GET", `/v1/artifacts/${resource("id")}/download`, ({ actor, params, request, response }) => {
+    const { artifact, filename, bytes } = guardArtifacts().download(actor, params.id, request.headers["x-artifact-token"]);
+    response.writeHead(200, { "Content-Type": artifact.mime, "Content-Disposition": `attachment; filename="${filename}"`,
+      "Cache-Control": "private, no-store", "Content-Length": bytes.length });
+    response.end(bytes);
+  });
+
   route("POST", "/v1/intakes", async ({ actor, request, key }) => {
     const body = await readBody(request, statementEnvelopeLimit);
-    const { text, type, format, accountId } = body;
+    const { text, type, format, accountId, artifactId } = body;
     if (type !== "statement") return assistant.interpret(text);
     const runKey = key();
-    const preview = statementPreview(statementText(body), format);
+    let sourceText;
+    if (artifactId) {
+      const { artifact, bytes } = guardArtifacts().readForIntake(actor, artifactId);
+      check(text === undefined && body.content === undefined && artifact.kind === "statement" && (!artifact.accountId || artifact.accountId === accountId),
+        422, "artifact_scope", "请选择同一账户的一份账单原件");
+      sourceText = bytes.toString("utf8");
+    } else sourceText = statementText(body);
+    const preview = statementPreview(sourceText, format);
     const sourceKeys = preview.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
     const matches = finance.getStatementSources(actor, { accountId, sourceKeys });
-    const id = store.once(actor, "statement:" + runKey, { format: preview.format, accountId, fingerprint: preview.fingerprint }, () => {
-      const row = { id: randomUUID(), createdAt: clock().toISOString(), accountId, ...preview };
+    const id = store.once(actor, "statement:" + runKey, { format: preview.format, accountId, artifactId, fingerprint: preview.fingerprint }, () => {
+      const row = { id: randomUUID(), createdAt: clock().toISOString(), accountId, ...(artifactId ? { artifactId } : {}), ...preview };
       store.put("statements", actor, row.id, row);
       return row.id;
     });
@@ -196,15 +241,22 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     return { drafts: requested.map((row) => {
       try {
         const fields = normalizedDraft({ accountId, kind: row.kind, amountMinor: row.amountMinor, date: row.date,
-          description: row.description, sourceKey: row.sourceKey, occurredAt: row.occurredAt, originalReceiptId: row.originalReceiptId, reference: `账单第 ${row.line} 行`, artifactId: item.id });
+          description: row.description, sourceKey: row.sourceKey, occurredAt: row.occurredAt, originalReceiptId: row.originalReceiptId, reference: `账单第 ${row.line} 行`, artifactId: item.artifactId ?? item.id });
         return { line: row.line, draft: finance.createDraft(actor, { ...fields, key: rkey + ":" + row.id }) };
       } catch (error) {
         return { line: row.line, error: error.code ?? "draft_failed", message: error.status ? error.message : "请保留原编号后重试" };
       }
     }) };
   }, { status: 201 });
-  route("POST", "/v1/intakes/media", async ({ actor, request, key }) =>
-    assistant.recognize(actor, await readBody(request, 14_100_000), key()), { status: 201 });
+  route("POST", "/v1/intakes/media", async ({ actor, request, key }) => {
+    const body = await readBody(request, 14_100_000);
+    if (!body.artifactId) return assistant.recognize(actor, body, key());
+    check(body.content === undefined && body.shareWithProvider === true, 403, "recognition_consent_required", "识别原件需要本次单独同意");
+    const { artifact, bytes } = guardArtifacts().readForIntake(actor, body.artifactId);
+    check(["image", "audio"].includes(artifact.kind), 422, "artifact_kind", "请选择截图或录音原件");
+    return assistant.recognize(actor, { kind: artifact.kind, mime: artifact.mime, content: bytes.toString("base64"),
+      shareWithProvider: true }, key());
+  }, { status: 201 });
 
   route("GET", "/v1/plans", ({ actor, url }) => finance.listPlans(actor, dateOptions(url)));
   route("GET", `/v1/plans/${resource("id")}`, ({ actor, params }) => finance.getPlan(actor, { planId: params.id }));
@@ -224,6 +276,8 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
     observePilot((p) => p.observeCalendar(actor, result));
     return result;
   });
+  route("GET", "/v1/public-product-evidence/options", () => ({ products: publicEvidence.list() }));
+  route("POST", "/v1/public-product-evidence/lookup", async ({ data }) => publicEvidence.lookup(await data()));
   route("POST", "/v1/decision-cards", async ({ actor, data, key }) => decisions.consider(actor, await data(), key()), { status: 201 });
   route("GET", `/v1/decision-cards/${resource("id")}`, ({ actor, params }) => decisions.get(actor, params.id));
   route("POST", `/v1/decision-cards/${resource("id")}/choice`, async ({ actor, data, params, key }) =>
@@ -298,8 +352,12 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
   route("GET", "/v1/progress", ({ actor }) => finance.listRewards(actor));
 
   route("POST", "/v1/tasks/dispatch", async ({ actor, data, key }) => harness.submit(actor, await data(), key()), { status: 201 });
-  route("GET", `/v1/tasks/${resource("id")}`, ({ actor, params }) => harness.task(actor, params.id));
-  route("GET", `/v1/tasks/${resource("id")}/events`, ({ actor, params, url }) => harness.events(actor, params.id, { after: url.searchParams.get("after") }));
+  route("GET", `/v1/tasks/${resource("id")}`, ({ actor, params }) =>
+    accounting.has(actor, params.id) ? accounting.read(actor, params.id) : harness.task(actor, params.id));
+  route("GET", `/v1/tasks/${resource("id")}/events`, ({ actor, params, url }) => {
+    const cursor = { after: url.searchParams.get("after") };
+    return accounting.has(actor, params.id) ? accounting.events(actor, params.id, cursor) : harness.events(actor, params.id, cursor);
+  });
   route("GET", "/v1/assistant/preferences", ({ actor }) => ({ ...assistant.info(), ...assistant.preferences(actor) }));
   route("PUT", "/v1/assistant/preferences", async ({ actor, data }) => assistant.update(actor, await data()));
   route("GET", "/v1/memories", ({ actor }) => ({ items: assistant.memory(actor) }));
@@ -348,7 +406,12 @@ export function buildRoutes({ identity, store, finance, assistant, mandates, dec
   route("DELETE", `/v1/mandates/${resource("id")}`, async ({ actor, data, params }) => mandates.revoke(actor, params.id, await data()));
   route("GET", "/v1/inbox", ({ actor }) => ({ items: mandates.inbox(actor) }));
   const notificationId = "(?<id>[A-Za-z0-9:_-]{1,260})";
-  route("GET", `/v1/notifications/${notificationId}`, ({ actor, params }) => mandates.details(actor, params.id));
+  route("GET", `/v1/notifications/${notificationId}`, ({ actor, params }) => ({
+    ...mandates.details(actor, params.id), external: externalNotifications.status(actor, params.id),
+  }));
+  route("GET", `/v1/notifications/${notificationId}/external`, ({ actor, params }) => ({
+    delivery: externalNotifications.status(actor, params.id),
+  }));
   route("POST", `/v1/notifications/${notificationId}/actions`, async ({ actor, params, data }) => {
     const { action } = await data();
     return mandates.acknowledge(actor, params.id, action);

@@ -12,6 +12,9 @@ let currentUser;
 let workbenchEpoch = 0;
 const keys = new WeakMap();
 let grantsByMember = [];
+let publicProducts = [];
+let publicProofEpoch = 0;
+let stopExposure;
 
 function notice(text = "", bad = false) {
   get("status").textContent = text;
@@ -183,6 +186,7 @@ const panelReaders = {
 async function panel() {
   if (!dashboard || dashboard.needsHousehold) return;
   const value = location.hash.slice(1);
+  if (value !== "membership") stopExposure?.();
   const selected = Array.from(document.querySelectorAll("[data-panel]")).some(({ id }) => id === value) ? value : "home";
   for (const item of document.querySelectorAll("[data-panel]")) item.hidden = item.id !== selected;
   for (const item of document.querySelectorAll(".tabs a")) {
@@ -209,7 +213,11 @@ function fillCandidate(candidate) {
 }
 
 async function renderDrafts() {
-  const { drafts } = await api("/v1/drafts");
+  const [{ drafts }, { enabled }] = await Promise.all([api("/v1/drafts"), api("/v1/artifacts")]);
+  for (const id of ["media-retention", "statement-retention"]) {
+    get(id).hidden = !enabled;
+    get(id).disabled = !enabled;
+  }
   list("draft-list", drafts, "暂无草稿。", (item, area) => {
     const fields = item.fields;
     dom("strong", `${fields.description} · ${yuan(fields.amountMinor)}`, area);
@@ -228,11 +236,18 @@ async function renderDrafts() {
         form.querySelector("button").textContent = "保存修改";
         form.scrollIntoView({ block: "start" });
       });
-      control(area, "确认这笔真实流水", async (token) => {
-        const receipt = await post(`/v1/drafts/${item.id}/confirm`, { version: item.version, confirmDigest: item.confirmDigest }, token);
+      if (item.status === "prepared") control(area, "查看原入账任务", async () => {
+        const { task } = await api(`/v1/drafts/${item.id}/accounting-task`);
+        if (!task) return "请沿同一草稿的确认回读原记录";
+        renderTask(task);
+        return accountingMessage(task);
+      });
+      control(area, item.status === "prepared" ? "按原草稿核对进度" : "确认这笔真实流水", async (token) => {
+        const result = await post(`/v1/drafts/${item.id}/confirm`, { version: item.version, confirmDigest: item.confirmDigest }, token);
+        if (result.type === "accounting_confirmation") renderTask(result);
         await refresh();
         await renderDrafts();
-        return `已入账 · 回执 ${receipt.receiptId}`;
+        return result.type === "accounting_confirmation" ? accountingMessage(result) : `已入账 · 回执 ${result.receiptId}`;
       });
     }
   });
@@ -288,7 +303,10 @@ bind("calibration", async (fields, form, token) => {
 });
 
 async function runForecast(fields) {
-  const { baseline, scenario } = await post("/v1/scenarios", fields);
+  const { baseline, scenario, coverage } = await post("/v1/scenarios", fields);
+  const provisional = coverage.source === "self-reported scenario";
+  get("forecast-basis").textContent = provisional ? "按你自填的条件试算，未保存到账本。" :
+    (coverage.complete ? "按当前账本和计划计算。" : "当前资料有缺项。日期可查，余额或金额可能待核。");
   const existing = (scenario || baseline).days;
   list("forecast-result", existing, "无可用的现金数据。", (row, area) => {
     dom("strong", `${row.date} · 日结 ${yuan(row.closingMinor)}`, area);
@@ -296,12 +314,23 @@ async function runForecast(fields) {
     if (original && original.closingMinor !== row.closingMinor) dom("p", "原计划日结 " + yuan(original.closingMinor), area);
     if (row.orderUnknown) dom("p", "到账、付款顺序未定。最紧时 " + yuan(row.minimumMinor) + "，较好时 " + yuan(row.bestOrderMinimumMinor), area);
     if (row.shortfallMinor > 0) dom("p", "预计现金缺口 " + yuan(row.shortfallMinor), area, "problem");
+    if (row.events.length) {
+      const details = dom("details", undefined, area);
+      dom("summary", "查看这天的收支和来源", details);
+      for (const item of row.events) {
+        const source = { fact: "已核实", plan: "待发生计划", estimate: "估计", scenario: "本次假设", "balance-change": "仅余额授权" }[item.source];
+        dom("p", `${source ?? "计划"} · ${item.description} · ${yuan(item.signedMinor)}`, details);
+      }
+    }
   });
   if (scenario?.minimumOn) get("forecast-result").prepend(dom("p", `最紧日期 ${scenario.minimumOn} · ${yuan(scenario.minimumMinor)}`));
 }
 
 async function renderPlans() {
-  const { plans } = await api("/v1/plans");
+  const [{ plans }, { products }] = await Promise.all([api("/v1/plans"), api("/v1/public-product-evidence/options")]);
+  publicProducts = products;
+  options("#public-lookup select[name=productId]", products.map(({ id, product, model }) => ({ id, label: product + " · " + model })), "选择核对型号");
+  renderPublicQueryOptions();
   const progress = await api("/v1/progress");
   for (const id of ["title-select", "team-join"]) {
     const select = get(id).elements.title;
@@ -369,6 +398,10 @@ async function renderReports() {
   const form = get("reminder-prefs");
   form.elements.version.value = preferences.version;
   form.elements.inApp.checked = preferences.channels.includes("in_app");
+  const wechat = preferences.availableChannels.includes("wechat_subscription");
+  get("reminder-wechat").hidden = !wechat;
+  form.elements.wechat.disabled = !wechat;
+  form.elements.wechat.checked = wechat && preferences.channels.includes("wechat_subscription");
   form.elements.frequency.value = preferences.frequency;
   form.elements.quietStart.value = preferences.quiet_hours?.start ?? "";
   form.elements.quietEnd.value = preferences.quiet_hours?.end ?? "";
@@ -377,8 +410,13 @@ async function renderReports() {
     control(area, "查看", async () => {
       const result = await api("/v1/notifications/" + item.id);
       if (result.state === "unread") await post("/v1/notifications/" + item.id + "/actions", { action: "read" });
+      if (result.external) {
+        const deliveryNames = { queued: "待派发", sending: "渠道核对中", accepted: "渠道已受理", failed: "未受理", unknown: "结果待核对" };
+        const latest = area.querySelector(".external-delivery") ?? dom("p", undefined, area, "external-delivery");
+        latest.textContent = "站外渠道 · " + (deliveryNames[result.external.state] ?? "待核对");
+      }
       if (result.report) renderReport(result.report);
-      else if (result.targetId) setHash("plans");
+      else if (result.targetId && !result.external) setHash("plans");
     });
     if (item.state !== "resolved") control(area, "已办", async () => {
       await post("/v1/notifications/" + item.id + "/actions", { action: "resolved" }); await renderReports();
@@ -405,6 +443,37 @@ function renderReport(value) {
   const output = get("report-result");
   output.replaceChildren(dom("p", `${value.first} 至 ${value.last} · ${value.coverage}`),
     dom("p", `已核入 ${yuan(value.incoming)} · 已核出 ${yuan(value.outgoing)} · ${value.records} 笔`));
+}
+
+async function renderOriginals() {
+  const { enabled, items } = await api("/v1/artifacts");
+  get("private-originals").hidden = !enabled;
+  get("clear-originals").disabled = !enabled;
+  get("clear-originals").hidden = !enabled;
+  if (!enabled) return;
+  list("originals-list", items, "目前没有暂存原件。", (item, area) => {
+    const names = { statement: "账单", image: "截图", audio: "录音" };
+    dom("strong", names[item.kind] + " · " + item.id, area);
+    dom("p", "保留至 " + item.expiresAt.slice(0, 10), area);
+    control(area, "下载本人原件", async () => {
+      const { token } = await post("/v1/artifacts/" + item.id + "/download-token", {});
+      const response = await fetch("/v1/artifacts/" + item.id + "/download", {
+        cache: "no-store", headers: { "X-Artifact-Token": token },
+      });
+      if (!response.ok) throw new Error("当前原件无法下载，请刷新并核对权限");
+      const url = URL.createObjectURL(await response.blob());
+      const link = dom("a");
+      link.href = url; link.download = /filename="([^"]+)"/u.exec(response.headers.get("Content-Disposition") ?? "")?.[1] ?? "receipt";
+      link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return "已下载经当前授权的本人原件";
+    });
+    control(area, "删除这份原件", async () => {
+      if (!window.confirm("确定清除本服务暂存的这份原件？")) return "已取消";
+      await api("/v1/artifacts/" + item.id, { method: "DELETE" });
+      await renderOriginals();
+      return "已删除暂存内容，原来确认的账务继续可查";
+    });
+  });
 }
 
 async function renderSettings() {
@@ -452,6 +521,7 @@ async function renderSettings() {
   get("sure-status").textContent = sure.connected ? "本人 Sure 已连接" : sure.available ? "待连接" : "本机尚未设置 Sure 来源";
   get("sure").hidden = !sure.available;
   if (sure.connected) await renderSureAccounts();
+  await renderOriginals();
 }
 
 async function renderSureAccounts() {
@@ -465,7 +535,40 @@ async function renderSureAccounts() {
   });
 }
 
+function trackGuideExposure(target, card, column) {
+  if (!card.display_id || !card.display_token || !window.IntersectionObserver) return;
+  let ratio = 0;
+  let timer;
+  function finish() {
+    clearTimeout(timer); timer = undefined;
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", update);
+    if (stopExposure === finish) stopExposure = undefined;
+  }
+  function update() {
+    if (ratio < 0.5 || document.visibilityState !== "visible" || location.hash !== "#membership" || !target.isConnected) {
+      clearTimeout(timer); timer = undefined;
+    } else if (!timer) {
+      const start = performance.now();
+      timer = setTimeout(() => {
+        if (document.visibilityState !== "visible" || location.hash !== "#membership" || !target.isConnected) return finish();
+        finish();
+        post("/v1/life-guide/exposures", { display_id: card.display_id, display_token: card.display_token,
+          card_id: card.id, version: card.version, column, visible_basis_points: Math.floor(ratio * 10_000),
+          visible_ms: Math.floor(performance.now() - start) }).catch((error) => {
+          if (error.status >= 500) console.warn("生活指南展示回执暂不可用");
+        });
+      }, 1_100);
+    }
+  }
+  const observer = new IntersectionObserver(([entry]) => { ratio = entry.intersectionRatio; update(); }, { threshold: 0.5 });
+  stopExposure = finish;
+  observer.observe(target);
+  document.addEventListener("visibilitychange", update);
+}
+
 async function renderCommerce() {
+  stopExposure?.();
   try {
     const data = await api("/v1/offers");
     const items = data.offers ?? data.items ?? [];
@@ -494,6 +597,7 @@ async function renderCommerce() {
         await post(`/v1/life-guide/cards/${item.id}/feedback`, { action: "complaint", reason: "other" }); await renderCommerce();
         return "已记录投诉并隐藏本条";
       });
+      trackGuideExposure(area, item, guide.column);
     });
     const current = await api("/v1/entitlements");
     dom("p", current.tier === "member" ? "当前家庭具有会员权益。" : "当前家庭使用基础功能。", get("offers"));
@@ -723,9 +827,30 @@ bind("start-account", async (fields, form, token) => {
   form.reset(); form.elements.asOf.value = today(); await refresh(); await setHash("calendar");
   return "起始资料已保存";
 });
+function accountingMessage(task) {
+  switch (task.state) {
+    case "posted":
+      return `已核实原账 · 回执 ${task.receiptId}。原账余额仍待校准。`;
+    case "blocked_authorization":
+      return "授权已变化，请回到原任务核对。";
+    case "needs_review":
+      return task.outcomeUnknown ? "原账结果待人工核对，请保留这项任务。" : "这项确认需要人工核对。";
+    case "reconciling":
+      return "后台正在按原编号核对，请从这项任务回读。";
+    default:
+      return "已受理，等待后台核对。";
+  }
+}
+
 function renderTask(task) {
   const resultArea = get("assistant-outcome");
   resultArea.replaceChildren();
+  if (task.type === "accounting_confirmation") {
+    dom("p", accountingMessage(task), resultArea);
+    dom("p", "原任务 " + task.id, resultArea);
+    get("task-read").elements.id.value = task.id;
+    return;
+  }
   for (const step of task.steps) {
     const body = step.result ?? {};
     const description = body.totalAvailableMinor != null ? "当前可用 " + yuan(body.totalAvailableMinor) :
@@ -774,9 +899,15 @@ bind("media", async (fields, form, token) => {
   const file = fields.file;
   if (!file?.size || file.size > 10_000_000) throw new Error("请选择一份有效文件，图片不超过 10 MB，录音不超过 4 MB。");
   const encoded = await fileBase64(file);
-  const mime = file.type === "audio/x-wav" ? "audio/wav" : file.type;
-  const result = await post("/v1/intakes/media", { mime, kind: mime.startsWith("audio/") ? "audio" : "image",
-    content: encoded, shareWithProvider: fields.consent === "on" }, token);
+  const mime = file.type === "audio/x-wav" || /\.wav$/iu.test(file.name) ? "audio/wav" : file.type;
+  const kind = mime.startsWith("audio/") ? "audio" : "image";
+  let input = { mime, kind, content: encoded };
+  if (fields.retain === "on") {
+    const artifact = await post("/v1/artifacts", { ...input, consent: true }, token + ":artifact");
+    if (artifact.state !== "available") throw new Error("原件已结束留存，请重新选择文件");
+    input = { artifactId: artifact.id };
+  }
+  const result = await post("/v1/intakes/media", { ...input, shareWithProvider: fields.consent === "on" }, token);
   if (!result.text) return "这份材料已识别过，请从此前的核对控件继续或手填。";
   get("conversation").elements.text.value = result.text.slice(0, 2000);
   form.reset();
@@ -797,8 +928,18 @@ bind("draft", async (fields, form, token) => {
 });
 bind("statement", async (fields, form, token) => {
   if (!fields.file?.size || fields.file.size > 25_000_000) throw new Error("请选择不超过 25 MB 的账单文件");
-  const item = await post("/v1/intakes", { type: "statement", content: await fileBase64(fields.file),
-    accountId: fields.accountId, format: fields.format }, token);
+  const content = await fileBase64(fields.file);
+  let source = { content };
+  if (fields.retain === "on") {
+    if (!fields.retentionDays) throw new Error("请先选择账单原件的留存期限");
+    const extension = fields.file.name.split(".").at(-1).toLowerCase();
+    const mime = { csv: "text/csv", tsv: "text/tab-separated-values", json: "application/json" }[extension] ?? "text/plain";
+    const artifact = await post("/v1/artifacts", { kind: "statement", mime, content, consent: true,
+      accountId: fields.accountId, retentionDays: Number(fields.retentionDays) }, token + ":artifact");
+    if (artifact.state !== "available") throw new Error("原件已结束留存，请重新选择文件");
+    source = { artifactId: artifact.id };
+  }
+  const item = await post("/v1/intakes", { type: "statement", ...source, accountId: fields.accountId, format: fields.format }, token);
   list("statement-results", item.rows, "账单没有记录", (row, area) => {
     dom("p", `第 ${row.line} 行 · ${row.description ?? row.reason ?? row.state} · ${row.amountMinor == null ? "" : yuan(row.amountMinor)} · ${row.state}`, area);
     if (row.reason && row.description) dom("p", row.reason, area);
@@ -834,9 +975,59 @@ bind("forecast", async (fields) => {
   await runForecast(body);
   return "试算已更新";
 });
+bind("temporary-forecast", async ({ opening, income, incomeDate, bill, billDate }) => {
+  if (Boolean(income) !== Boolean(incomeDate) || Boolean(bill) !== Boolean(billDate)) throw new Error("预计金额和日期需要成对填写");
+  const openingMinor = opening ? (opening.startsWith("-") ? -1 : 1) * cents(opening.replace(/^-/, ""), { allowZero: true }) : null;
+  await runForecast({
+    accountIds: [], openingMinor, startDate: today(), days: 14,
+    income: income ? [{ date: incomeDate, amountMinor: cents(income, { allowZero: true }), description: "本人预计收入" }] : [],
+    expenses: bill ? [{ date: billDate, amountMinor: cents(bill), description: "本人预计必付", mandatory: true }] : [],
+  });
+  return "已生成当前自填条件，账本未修改";
+});
+
+function clearPublicProof() {
+  ++publicProofEpoch;
+  get("public-proof-result").replaceChildren();
+}
+function renderPublicQueryOptions() {
+  const form = get("public-lookup");
+  const product = publicProducts.find(({ id }) => id === form.elements.productId.value);
+  options("#public-lookup select[name=locale]", (product?.locales ?? []).map((id) => ({ id, label: id })), "选择适用地区");
+  options("#public-lookup select[name=topic]", product?.topics ?? [], "选择查证项目");
+  get("public-proof").hidden = !publicProducts.length || get("decision").elements.purpose.value !== "discretionary";
+}
+get("decision").elements.purpose.addEventListener("change", ({ target }) => {
+  const disabled = target.value !== "discretionary";
+  get("discretionary-fields").hidden = disabled;
+  get("discretionary-fields").disabled = disabled;
+  get("decision-result").replaceChildren();
+  clearPublicProof(); renderPublicQueryOptions();
+});
+get("decision").elements.description.addEventListener("input", clearPublicProof);
+get("public-lookup").addEventListener("change", () => { clearPublicProof(); renderPublicQueryOptions(); });
+bind("public-lookup", async ({ productId, locale, topic }) => {
+  const revision = ++publicProofEpoch;
+  const result = await post("/v1/public-product-evidence/lookup", { productId, locale, topic });
+  if (revision !== publicProofEpoch) return;
+  const area = get("public-proof-result");
+  area.replaceChildren();
+  for (const item of result.evidence) {
+    const article = dom("div", undefined, area, "entry");
+    const link = dom("a", item.title, article);
+    link.href = item.url; link.rel = "noreferrer";
+    dom("p", `${item.publisher} · ${item.model} · ${item.locale} · 查阅于 ${item.accessedAt.slice(0, 10)}`, article);
+    dom("p", item.claim, article);
+    if (item.conditions) dom("p", item.conditions, article);
+    if (item.use === "question-only") dom("p", "公开个案，仅用于补充核对问题。", article);
+  }
+  if (result.comparison) dom("p", result.comparison.message, area);
+  if (result.status !== "ready") dom("p", result.message, area);
+});
 bind("decision", async (fields, form, token) => {
-  const result = await post("/v1/decision-cards", { accountId: fields.accountId, date: fields.date,
-    amountMinor: cents(fields.amount), description: fields.description, purpose: fields.purpose }, token);
+  const detail = fields.purpose === "discretionary" ? { accountId: fields.accountId, date: fields.date,
+    amountMinor: cents(fields.amount), description: fields.description } : {};
+  const result = await post("/v1/decision-cards", { ...detail, purpose: fields.purpose }, token);
   const area = get("decision-result");
   area.replaceChildren(dom("p", result.question ?? result.message));
   if (result.step === "direct") {
@@ -901,7 +1092,8 @@ bind("report", async (fields, form, token) => {
 bind("reminder-prefs", async (fields) => {
   if (Boolean(fields.quietStart) !== Boolean(fields.quietEnd)) throw new Error("请同时填写安静时段的起止");
   await api("/v1/reminder-preferences", { method: "PUT", body: {
-    expected_version: Number(fields.version), channels: fields.inApp ? ["in_app"] : [], frequency: fields.frequency,
+    expected_version: Number(fields.version),
+    channels: [...(fields.inApp ? ["in_app"] : []), ...(fields.wechat ? ["wechat_subscription"] : [])], frequency: fields.frequency,
     quiet_hours: fields.quietStart ? { start: fields.quietStart, end: fields.quietEnd } : null,
   } });
   await renderReports();
@@ -974,6 +1166,7 @@ bind("data-controls", async ({ operation }, form, token) => {
     get("conversation").reset();
     get("task-read").reset();
   }
+  if (operation === "artifacts") await renderOriginals();
   if (operation === "statements") {
     get("statement").reset();
     get("statement-results").replaceChildren();
@@ -994,8 +1187,9 @@ window.addEventListener("pageshow", (event) => { if (event.persisted) location.r
 window.addEventListener("hashchange", () => panel().catch((error) => notice(error.message, true)));
 window.addEventListener("offline", () => {
   ++workbenchEpoch;
+  stopExposure?.();
   get("workspace").hidden = true;
-  for (const id of ["report-result", "investment-output", "portfolio-output", "semester-result", "statement-results", "assistant-outcome"]) {
+  for (const id of ["report-result", "investment-output", "portfolio-output", "semester-result", "statement-results", "assistant-outcome", "forecast-basis", "forecast-result", "public-proof-result"]) {
     get(id).replaceChildren();
   }
   notice("已离线。重新连接并验证授权后才能查看真实账务。", true);

@@ -279,7 +279,8 @@ export function forecast(state, actor, input, nowISO, date) {
   const knownOpeningMinor = accountContexts.some(({opening}) => opening !== null) ? add(...accountContexts.map(({opening}) => opening ?? 0)) : null;
   const openingMinor = useTemporary ? (input.openingMinor == null ? null : amount(input.openingMinor, { signed: true })) :
     unknownIds.length ? null : knownOpeningMinor;
-  const options = listPlans(state, actor, { purpose: input.purpose }, nowISO).plans.filter((plan) => !plan.shared && plan.status === "scheduled" &&
+  const scopedPlans = useTemporary && input.accountIds?.length === 0 ? [] : listPlans(state, actor, { purpose: input.purpose }, nowISO).plans;
+  const options = scopedPlans.filter((plan) => !plan.shared && plan.status === "scheduled" &&
     plan.kind !== "reminder" && (!plan.accountId || allowedIds.has(plan.accountId)) &&
     (!input.knownObligationsOnly || plan.mandatory && plan.kind === "expense" && plan.certainty === "confirmed"));
   const baselinePlans = options.filter((plan) => plan.certainty !== "candidate" && plan.remainingMinor > 0)

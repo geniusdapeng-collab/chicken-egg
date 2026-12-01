@@ -1,5 +1,5 @@
 {
-  "pages": ["pages/home/index", "pages/login/index", "pages/finance/index", "pages/drill/index", "pages/game/index"],
+  "pages": ["pages/home/index", "pages/login/index", "pages/finance/index", "pages/intake/index", "pages/drill/index", "pages/game/index"],
   "window": {
     "backgroundColor": "#f5f2e7",
     "navigationBarBackgroundColor": "#f5f2e7",

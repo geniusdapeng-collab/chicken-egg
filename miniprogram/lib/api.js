@@ -66,6 +66,7 @@ function createApi(appWx, origin) {
     newKey,
     async get(path) { return (await request(path)).data; },
     async post(path, data, key) { return (await request(path, { method: "POST", data, key })).data; },
+    async put(path, data, key) { return (await request(path, { method: "PUT", data, key })).data; },
     async login(form, isNew) {
       const { data, session } = await request(isNew ? "/v1/auth/register" : "/v1/auth/login", {
         method: "POST", data: form,

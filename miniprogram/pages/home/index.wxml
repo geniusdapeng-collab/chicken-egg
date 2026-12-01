@@ -23,6 +23,7 @@
         <view class="grid">
           <button data-view="ledger" bindtap="shortcut" hover-class="pressed">账本与凭证</button>
           <button data-view="calendar" bindtap="shortcut" hover-class="pressed">14 天现金日历</button>
+          <button bindtap="intake" hover-class="pressed">快速记账</button>
           <button data-view="drafts" bindtap="shortcut" hover-class="pressed">记账草稿</button>
           <button data-view="goals" bindtap="shortcut" hover-class="pressed">目标鸡与收益</button>
           <button data-view="inbox" bindtap="shortcut" hover-class="pressed">站内提醒</button>
