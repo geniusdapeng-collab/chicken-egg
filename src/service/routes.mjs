@@ -183,6 +183,10 @@ export function buildRoutes({ identity, store, finance, assistant, dialogue, man
   });
   route("GET", "/v1/transactions", ({ actor, url }) => finance.listTransactions(actor, dateOptions(url)));
   route("GET", `/v1/transactions/${resource("id")}`, ({ actor, params }) => finance.getTransaction(actor, { transactionId: params.id }));
+  route("GET", "/v1/insights", ({ actor, url }) => finance.getSpendingInsights(actor, {
+    period: url.searchParams.get("period") ?? undefined,
+    accountIds: dateOptions(url).accountIds,
+  }));
   const guardArtifacts = () => {
     check(artifacts, 503, "private_artifacts_unavailable", "当前服务未开启原件留存");
     return artifacts;

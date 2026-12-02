@@ -1,5 +1,5 @@
 // This service worker caches the public game shell, never account requests or private responses.
-const CACHE = "chicken-egg-public-simulation-v7";
+const CACHE = "chicken-egg-public-simulation-v8";
 const PATHS = new Set([
   "/", "/demo.css", "/visuals.css", "/visuals.mjs", "/story.css", "/story-content.mjs", "/sounds.mjs", "/app.mjs", "/game.mjs", "/game-save.mjs", "/scenarios.mjs",
   "/trap-lessons.mjs",

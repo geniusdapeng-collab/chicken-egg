@@ -16,6 +16,7 @@ const defaultAssets = {
   "/simulation-worker.mjs": "./demo/simulation-worker.mjs",
   "/finance": "./workbench/index.html", "/finance.css": "./workbench/finance.css", "/finance.mjs": "./workbench/finance.mjs",
   "/dialogue.css": "./workbench/dialogue.css", "/dialogue-ui.mjs": "./workbench/dialogue-ui.mjs",
+  "/spending-insights.css": "./workbench/spending-insights.css", "/spending-insights.mjs": "./workbench/spending-insights.mjs",
   ...gameArt,
 };
 

@@ -1,3 +1,5 @@
+import { renderSpendingInsights } from "/spending-insights.mjs";
+
 const template = document.getElementById("operation-templates");
 const operationSource = document.importNode(template.content, true);
 const elements = new Map(Array.from(operationSource.querySelectorAll("[id]"), (element) => [element.getAttribute("id"), element]));
@@ -403,7 +405,14 @@ function seedBridge() {
 }
 
 const panelReaders = {
-  bridge: seedBridge, intake: renderDrafts, ledger: () => renderLedger(), calendar: () => runForecast({ startDate: today(), days: 14 }),
+  bridge: seedBridge, intake: renderDrafts, ledger: renderLedgerPanel, calendar: renderCalendarPanel, returns: renderReturnsPanel,
+  insights: () => renderSpendingInsights(get("spending-insights"), { api: async (path) => {
+    try { return await api(path); }
+    catch (error) {
+      if (error.status === 401 && currentUser) clearPrivateView();
+      throw error;
+    }
+  } }),
   plans: renderPlans, goals: async () => { renderGoals(); await renderGoalShares(); }, reports: renderReports, settings: renderSettings, membership: renderCommerce,
 };
 
@@ -508,6 +517,90 @@ async function renderDrafts() {
       });
     }
   });
+}
+
+function periodRange(mode) {
+  const current = today();
+  const [year, month] = current.split("-").map(Number);
+  const dateString = (date) => date.toISOString().slice(0, 10);
+  if (mode === "previous-month") {
+    return { from: dateString(new Date(Date.UTC(year, month - 2, 1))), to: dateString(new Date(Date.UTC(year, month - 1, 0))) };
+  }
+  if (mode === "days-90") {
+    return { from: dateString(new Date(Date.parse(current) - 89 * 86_400_000)), to: current };
+  }
+  return { from: current.slice(0, 7) + "-01", to: current };
+}
+
+const reportingPeriods = [["month", "本月"], ["previous-month", "上月"], ["days-90", "近90天"]];
+
+function readChoices(host, label, options, initial, run) {
+  const group = dom("div", undefined, host, "report-filters");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", label);
+  for (const [value, title] of options) {
+    const button = control(group, title, async () => {
+      const peers = [...group.querySelectorAll("button")];
+      peers.forEach((item) => { item.disabled = true; });
+      try {
+        await run(value);
+        peers.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+      } finally {
+        peers.forEach((item) => { item.disabled = false; });
+      }
+    });
+    button.setAttribute("aria-pressed", String(value === initial));
+  }
+}
+
+async function renderLedgerPanel() {
+  const host = get("ledger-periods");
+  host.replaceChildren();
+  readChoices(host, "流水日期", [["all", "全部"], ...reportingPeriods], "all", (period) =>
+    renderLedger(period === "all" ? {} : periodRange(period)));
+  await renderLedger();
+}
+
+async function renderCalendarPanel() {
+  const host = get("forecast-periods");
+  host.replaceChildren();
+  const run = (days) => runForecast({ startDate: today(), days });
+  readChoices(host, "现金日历期间", [14, 30, 90].map((days) => [days, days + " 天"]), 14, run);
+  await run(14);
+}
+
+async function renderReturnsPanel() {
+  const host = get("return-filters");
+  const output = get("investment-output");
+  host.replaceChildren();
+  output.replaceChildren();
+  const accounts = dashboard.accounts.filter(({ kind }) => kind === "investment");
+  if (!accounts.length) {
+    output.append(dom("p", "还没有可查看的投资账户。可以在对话里添加投资账户或记录估值。"));
+    return;
+  }
+  let accountId = accounts[0].id;
+  let period = "month";
+  let request = 0;
+  async function read() {
+    const current = ++request;
+    const { from, to } = periodRange(period);
+    const opening = new Date(Date.parse(from) - 86_400_000).toISOString().slice(0, 10);
+    output.replaceChildren(dom("p", "正在读取收益…"));
+    try {
+      const result = await getInvestmentReturn({ accountId, from: opening, to });
+      if (current !== request || mountedPanel?.id !== "returns") return;
+      renderInvestmentReturn(result);
+    } catch (error) {
+      if (current !== request || mountedPanel?.id !== "returns") return;
+      if (error.status === 401) { clearPrivateView(); return; }
+      output.replaceChildren(dom("p", error.message || "暂时无法读取收益。", null, "problem"));
+      control(output, "重新加载收益", read);
+    }
+  }
+  readChoices(host, "收益账户", accounts.map(({ id, name }) => [id, name]), accountId, (value) => { accountId = value; return read(); });
+  readChoices(host, "收益期间", reportingPeriods, period, (value) => { period = value; return read(); });
+  await read();
 }
 
 async function renderLedger(filters = {}) {
@@ -1053,12 +1146,20 @@ bind("valuation", async (fields, form, token) => {
   await post("/v1/portfolio/valuations", { ...fields, valueMinor: cents(fields.amount, { allowZero:true }), complete: fields.complete === "on" }, token);
   return "估值已保存，和现金流水分开显示";
 });
-bind("investment-return", async (fields) => {
-  const result = await api("/v1/portfolio/returns?" + new URLSearchParams(fields));
+const getInvestmentReturn = (fields) => api("/v1/portfolio/returns?" + new URLSearchParams(fields));
+
+function renderInvestmentReturn(result) {
+  const formatter = new Intl.NumberFormat("zh-CN", { style: "currency", currency: result.currency });
+  const amount = (minor) => minor == null ? "待补数据" : formatter.format(minor / 100);
   get("investment-output").replaceChildren(
-    dom("p", `期初 ${yuan(result.openingMinor)} · 期末 ${yuan(result.closingMinor)}`),
-    dom("p", `范围外净入金 ${yuan(result.externalNetMinor)} · 当期净收益 ${yuan(result.netReturnMinor)}`),
-    dom("p", `已到账收益 ${yuan(result.collectedNetYieldMinor)} · 已核费用 ${yuan(result.feesMinor)}`));
+    dom("p", result.from + " 至 " + result.to),
+    dom("p", `期初 ${amount(result.openingMinor)} · 期末 ${amount(result.closingMinor)}`),
+    dom("p", `范围外净入金 ${amount(result.externalNetMinor)} · 当期净收益 ${amount(result.netReturnMinor)}`),
+    dom("p", `已到账收益 ${amount(result.collectedNetYieldMinor)} · 已核费用 ${amount(result.feesMinor)}`));
+}
+
+bind("investment-return", async (fields) => {
+  renderInvestmentReturn(await getInvestmentReturn(fields));
 });
 bind("portfolio-performance", async ({ currency, from, to }, form) => {
   const query = new URLSearchParams({ currency, from, to });

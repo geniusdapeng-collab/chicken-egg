@@ -33,6 +33,7 @@
 | 站内提醒 | `/v1/mandates`、`/v1/inbox`、`/v1/reminder-preferences` | 同一到期或回访事项合并授权。晚到的已读回执不能覆盖办结。偏好按本人、用途和上海时区生效。 |
 | 站外回执 | `/v1/notifications/:id/external` | 渠道待派发、受理、拒绝和结果未知分别回读。重复工作进程不重发，响应未知后保留原编号。 |
 | 账单和余额 | `/v1/intakes`、`/v1/accounts/:id/balance-calibrations` | 支持 CSV、TSV 和已结算 JSON；单份 25 MB、最多 2,500 行。预览及匹配不写正式账。余额依据保留测量日、时刻及已覆盖凭证。 |
+| 账单分析 | `GET /v1/insights` | 工作台的「账单分析」按期读取本人获准用于报告的已核实流水，呈现收支趋势、收支分类和最近流水，分币种显示。账户和期间筛选为只读查询。 |
 | 原件暂存 | `/v1/artifacts`、`/v1/artifacts/:id/download-token`、`/v1/artifacts/:id/download` | 选留原件时加密保存。下载带 `X-Artifact-Token`，签发和下载两次校验权限。删除与过期保留最小状态，不清除已核实账务。 |
 | 购前查证 | `/v1/public-product-evidence/options`、`/v1/public-product-evidence/lookup` | 只接明确的型号编号、适用地区和主题。查证不受理用户账务说明、金额、账户或链接。 |
 | 报告与隐私 | `/v1/reports/:id`、`/v1/exports/:id/download`、`/v1/privacy/erasure-requests/:id` | 报告与 10 分钟导出重新核对授权，删除回执分开列出当前数据与历史备份。 |
@@ -40,6 +41,8 @@
 | 订阅与机构 | `/v1/offers`、`/v1/orders`、`/v1/entitlements` | 订单状态由签名回调核对。报价版本、金额和退款上限不一致时拒绝处理。 |
 
 ## 本机容量与恢复
+
+有获准的 Sure 实例时，连接由成员验证凭证，绑定取得账户现金余额快照。启用确认写入后，适配器逐笔写入并读回上游回执，余额校准另行核对。工作台的账单分析、现金日历和投资收益由《小鸡下蛋》按本地账本计算。现有适配范围为账户和逐笔交易，Sure 原生报表、历史流水和持仓同步未接入。
 
 ```bash
 node --test

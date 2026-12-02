@@ -1,5 +1,5 @@
 const panels = {
-  home: "家庭管家", intake: "记账和查账", ledger: "已核实的流水", calendar: "现金日历",
+  home: "家庭管家", intake: "记账和查账", ledger: "已核实的流水", insights: "账单分析", calendar: "现金日历", returns: "投资收益",
   plans: "现实待办", bridge: "带回演练决定", care: "照护优先", goals: "愿望鸡舍",
   reports: "提醒和报告", settings: "共享和设置", membership: "会员与生活指南",
 };
@@ -123,7 +123,7 @@ function normalizedOperationFields(fields) {
 
 export function startDialogue(bridge) {
   const get = (name) => document.getElementById("talk-" + name);
-  const ui = Object.fromEntries(["room", "help", "start", "log", "scroll", "subject", "prompt", "input", "secret", "field",
+  const ui = Object.fromEntries(["room", "help", "navigation", "start", "log", "scroll", "subject", "prompt", "input", "secret", "field",
     "files", "attach", "record", "send", "attachments", "status", "signout", "care", "model", "model-permission"].map((name) => [name, get(name)]));
   let state = {};
   let identity = null;
@@ -195,7 +195,7 @@ export function startDialogue(bridge) {
 
   function changePanel(name, { focus = false, resultId = "" } = {}) {
     if (!Object.hasOwn(panels, name)) return;
-    if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+    if (name !== currentPanel && location.hash !== "#" + name) history.pushState(null, "", "#" + name);
     currentPanel = name;
     showHelp = false;
     renderStart();
@@ -223,6 +223,10 @@ export function startDialogue(bridge) {
     ui.signout.hidden = !user;
     ui.room.textContent = offline ? "连接暂未恢复" : user ? dashboard?.household?.name || "真实账务与待办" : "告诉我你想办什么";
     ui.help.setAttribute("aria-expanded", String(showHelp));
+    for (const item of ui.navigation.querySelectorAll("a")) {
+      if (item.hash === "#" + currentPanel) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
     if (session?.turns?.length && currentPanel === "home" && !showHelp && !operation) {
       ui.start.replaceChildren();
       return;
@@ -248,7 +252,8 @@ export function startDialogue(bridge) {
       }
       controls.push(link("回到演练", "/"));
     } else if (!home) {
-      intro = panels[currentPanel] + "。你可以直接说要查或要办的事。";
+      if (!user) intro = "登录后可查看你有权访问的" + panels[currentPanel] + "。";
+      else if (dashboard?.needsHousehold) intro = "先建立账本或接受家庭邀请，再查看" + panels[currentPanel] + "。";
     } else if (!user) {
       intro = "你好。可以告诉我想记哪笔账、下次什么时候要付款。涉及你家的账本时，我会请你先登录。";
     } else if (dashboard?.needsHousehold) {
@@ -268,11 +273,10 @@ export function startDialogue(bridge) {
       controls.push(namedOperation("household", "建立我的账本", {}, resumeGuest), namedOperation("accept", "接受家庭邀请", {}, resumeGuest));
     }
     actionBox(box, controls);
-    ui.start.replaceChildren(box);
+    ui.start.replaceChildren(...(intro || controls.length ? [box] : []));
     if (showHelp) {
-      const help = bubble("assistant", "可以说自然话。下面这些页面也能直接打开。");
-      actionBox(help, Object.entries(panels).filter(([name]) => !["home", "care", "bridge"].includes(name))
-        .map(([name, title]) => button(title, () => changePanel(name))));
+      const help = bubble("assistant", "可以直接告诉我想记哪笔、要试算什么，也可以添加账单、图片或录音。");
+      actionBox(help, [suggested("试算一笔开销", "试算周五花 300 元"), suggested("查可用余额", "现在还有多少钱？")]);
       ui.start.append(help);
     }
   }
@@ -1086,6 +1090,17 @@ export function startDialogue(bridge) {
     if (showHelp) ui.scroll.scrollTop = 0;
   });
   ui.care.addEventListener("click", () => { changePanel("care"); ui.scroll.scrollTop = 0; });
+  ui.navigation.addEventListener("click", (event) => {
+    const target = event.target.closest("a");
+    if (!target || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const more = target.closest("details");
+    if (more) {
+      more.open = false;
+      more.querySelector("summary").focus({ preventScroll: true });
+    }
+    changePanel(target.hash.slice(1));
+  });
   ui.signout.addEventListener("click", () => void runBusy(async () => {
     await bridge.signOut(createId());
     await synchronize();

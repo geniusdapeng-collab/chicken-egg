@@ -148,7 +148,7 @@ export function readDraft({ finance, actor, workspace, id }) {
 function investment({ finance, actor, workspace, fields }) {
   const ids = fields.accountIds?.length ? fields.accountIds : workspace.accounts.filter(({ kind }) => kind === "investment").map(({ id }) => id);
   if (!ids.length) return { scope: [], card: card("message", "还没有可读取的投资账户", "有估值或月结单后，可以登记账户或补上估值。",
-    [], { link: { href: "/finance#reports", label: "查看投资和报告" } }) };
+    [], { link: { href: "/finance#returns", label: "查看投资收益" } }) };
   const specific = ids.length === 1;
   const options = { from: fields.from, to: fields.to };
   const result = specific ? finance.getReturns(actor, { ...options, accountId: ids[0] })
@@ -166,7 +166,7 @@ function investment({ finance, actor, workspace, fields }) {
   return {
     scope: ids, auth: "transactions",
     card: card("investment", "区间收益", duration(fields.from, fields.to) + (result.netReturnMinor == null ? "。估值或资金来源仍待核对。" : "。"), rows,
-      { link: { href: "/finance#reports", label: "查看原报告" } }),
+      { link: { href: "/finance#returns", label: "查看投资收益" } }),
   };
 }
 
