@@ -7,6 +7,7 @@ import * as goals from "./goals.mjs";
 import * as collaboration from "./collaboration.mjs";
 import { byMonday, evaluateProgress, weeklyScore } from "./progress.mjs";
 import { currencyCode, moneyWeighted, normalizeRate, reportCurrencyValues, timeWeighted } from "./portfolio.mjs";
+import { spendingInsights } from "./spending-insights.mjs";
 export { FinanceError };
 
 const ALL_PERMISSIONS = ["view", "transactions", "draft", "confirm", "plan", "allocate"];
@@ -293,6 +294,10 @@ export class FinanceService {
 
   listTransactions(actor, input = {}) {
     return this.#current(actor, false, (state, now) => ledger.listTransactions(state, actor, input, now));
+  }
+
+  getSpendingInsights(actor, input = {}) {
+    return this.#current(actor, false, (state, now, date) => spendingInsights(state, actor, input, now, date));
   }
 
   getStatementSources(actor, { accountId, sourceKeys }) {
