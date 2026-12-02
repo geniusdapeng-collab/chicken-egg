@@ -1312,6 +1312,147 @@ bind("draft", async (fields, form, token) => {
   await renderDrafts();
   return "草稿已保存，余额待你确认后才变化";
 });
+const statementStates = { ready: "可核对", matched: "已匹配原账", duplicate: "重复", conflict: "资料冲突",
+  invalid: "无法读取", "needs-edit": "待补资料" };
+
+function renderStatement(initial) {
+  const target = get("statement-results");
+  const path = `/v1/intakes/${initial.id}`;
+  const eligible = ({ state, draftId }) => state === "ready" && !draftId;
+  const selected = new Set(initial.rows.filter(eligible).map(({ id }) => id));
+  const errors = new Map();
+  let item = initial;
+  let batches = [];
+  let feedback = "";
+  let busy = false;
+  let currentControls;
+
+  function replacePreview(next) {
+    const previous = new Set(item.rows.filter(eligible).map(({ id }) => id));
+    for (const row of next.rows) {
+      if (!eligible(row)) {
+        selected.delete(row.id);
+        errors.delete(row.id);
+      } else if (!previous.has(row.id)) selected.add(row.id);
+    }
+    item = next;
+  }
+
+  function applyBatch(answer, { ids }) {
+    const results = new Map((answer.drafts ?? []).map((entry) => [entry.id, entry]));
+    if (results.size !== ids.length || ids.some((id) => !results.has(id))) throw new Error("批次回执不完整，请按原批继续核对。");
+    if ([...results.values()].some((result) => !result.error && !result.draft?.id && result.state !== "matched")) {
+      throw new Error("批次回执缺少账单行状态，请按原批继续核对。");
+    }
+    item = { ...item, rows: item.rows.map((row) => {
+      const result = results.get(row.id);
+      if (!result) return row;
+      if (result.error) { errors.set(row.id, result.message); return row; }
+      selected.delete(row.id);
+      errors.delete(row.id);
+      return result.draft ? { ...row, draftId: result.draft.id, ...(result.draft.receiptId ? { state: "matched" } : {}) } :
+        { ...row, state: "matched", receiptId: result.receiptId };
+    }) };
+  }
+
+  async function sendSelected(subKey, status) {
+    if (busy) return;
+    if (!batches.length) {
+      const ids = [...selected];
+      if (!ids.length) throw new Error("请选中至少一条需核对的流水");
+      batches = [];
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        batches.push({ ids: ids.slice(offset, offset + 100), key: `${subKey}:${offset / 100}` });
+      }
+    }
+    const total = batches.length;
+    let completed = 0;
+    busy = true;
+    for (const control of target.querySelectorAll("button,input")) control.disabled = true;
+    try {
+      while (batches.length && target.contains(status)) {
+        const batch = batches[0];
+        status.textContent = `正在放入第 ${completed + 1}/${total} 批，这一步只生成草稿。`;
+        applyBatch(await post(path + "/drafts", { ids: batch.ids }, batch.key), batch);
+        batches.shift();
+        completed += 1;
+      }
+      if (!target.contains(status)) return;
+      const staged = item.rows.filter(({ state, draftId }) => state === "ready" && draftId).length;
+      feedback = `${staged} 条待逐笔确认${errors.size ? `，${errors.size} 条需要核对后重试` : ""}。`;
+      await renderDrafts();
+    } catch (error) {
+      feedback = batches.length ? `已核对 ${completed}/${total} 批。${error.status ? error.message : "连接中断或回执未齐。"}可继续原批，或重新核对这份账单。` :
+        `${feedback}暂时无法刷新草稿列表，可打开收件箱重新读取。`;
+      if (error.status === 401) throw error;
+    } finally {
+      busy = false;
+      draw("submit");
+    }
+    return feedback;
+  }
+
+  function draw(focus) {
+    if (currentControls && !target.contains(currentControls)) return;
+    let submit;
+    let count;
+    const setCount = () => {
+      if (count) count.textContent = `已选择 ${selected.size} 行`;
+      if (submit) submit.disabled = busy || (!selected.size && !batches.length);
+    };
+    list("statement-results", item.rows, "账单没有记录", (row, area) => {
+      const staged = row.draftId && row.state === "ready";
+      const state = staged ? "已放入草稿箱" : (statementStates[row.state] ?? "待核对");
+      const fields = ["第 " + row.line + " 行", row.description ?? row.reason,
+        row.amountMinor == null ? null : yuan(row.amountMinor), state];
+      dom("p", fields.filter(Boolean).join(" · "), area);
+      if (row.reason && row.description) dom("p", row.reason, area);
+      if (errors.has(row.id)) dom("p", errors.get(row.id), area, "problem");
+      if (!eligible(row)) return;
+      const box = dom("input", undefined, area);
+      box.type = "checkbox";
+      box.value = row.id;
+      box.checked = selected.has(row.id);
+      box.disabled = busy || Boolean(batches.length);
+      box.setAttribute("aria-label", `选择第 ${row.line} 行`);
+      box.addEventListener("change", () => {
+        if (box.checked) selected.add(row.id);
+        else selected.delete(row.id);
+        setCount();
+      });
+    });
+    const controls = dom("div", undefined, undefined, "entry");
+    target.prepend(controls);
+    currentControls = controls;
+    count = dom("p", "", controls);
+    const status = dom("p", feedback, controls);
+    status.setAttribute("aria-live", "polite");
+    if (batches.length || item.rows.some(eligible)) {
+      submit = control(controls, batches.length ? "继续原批放入草稿箱" : "把所选行放入草稿箱", (subKey) => sendSelected(subKey, status));
+    }
+    const refreshButton = control(controls, "重新核对这份账单", async () => {
+      if (busy) return;
+      busy = true;
+      for (const node of target.querySelectorAll("button,input")) node.disabled = true;
+      try {
+        replacePreview(await api(path));
+        batches = [];
+        feedback = "已按原账单更新匹配和草稿状态。";
+        await renderDrafts();
+        return feedback;
+      } finally {
+        busy = false;
+        draw("refresh");
+      }
+    });
+    setCount();
+    if (focus && target.isConnected) {
+      (focus === "submit" && submit && !submit.disabled ? submit : refreshButton).focus({ preventScroll: true });
+    }
+  }
+  draw();
+}
+
 bind("statement", async (fields, form, token) => {
   if (!fields.file?.size || fields.file.size > 25_000_000) throw new Error("请选择不超过 25 MB 的账单文件");
   const content = await fileBase64(fields.file);
@@ -1326,29 +1467,7 @@ bind("statement", async (fields, form, token) => {
     source = { artifactId: artifact.id };
   }
   const item = await post("/v1/intakes", { type: "statement", ...source, accountId: fields.accountId, format: fields.format }, token);
-  const statementStates = { ready: "可核对", matched: "已匹配原账", duplicate: "重复", conflict: "资料冲突",
-    invalid: "无法读取", "needs-edit": "待补资料" };
-  list("statement-results", item.rows, "账单没有记录", (row, area) => {
-    const fields = ["第 " + row.line + " 行", row.description ?? row.reason,
-      row.amountMinor == null ? null : yuan(row.amountMinor), statementStates[row.state] ?? "待核对"];
-    dom("p", fields.filter(Boolean).join(" · "), area);
-    if (row.reason && row.description) dom("p", row.reason, area);
-    if (row.state === "ready") {
-      const box = dom("input", undefined, area);
-      box.type = "checkbox"; box.value = row.id; box.checked = true;
-      box.setAttribute("aria-label", `选择第 ${row.line} 行`);
-    }
-  });
-  if (item.totals.ready) control(get("statement-results"), "把所选行放入草稿箱", async (subKey) => {
-    const ids = Array.from(get("statement-results").querySelectorAll("input:checked")).map(({ value }) => value);
-    if (!ids.length) throw new Error("请选中至少一条需核对的流水");
-    const answer = await post(`/v1/intakes/${item.id}/drafts`, { ids }, subKey);
-    await renderDrafts();
-    const ready = answer.drafts.filter((row) => row.draft).length;
-    const errors = answer.drafts.filter((row) => row.error);
-    for (const error of errors) dom("p", `第 ${error.line} 行 · ${error.message}`, get("statement-results"), "problem");
-    return `${ready} 条待逐笔确认，${errors.length} 条待核对`;
-  });
+  renderStatement(item);
   return `可核对 ${item.totals.ready} 行 · 重复 ${item.totals.duplicate} 行 · 已入账 ${item.reconciliation.matched} 行 · 待人工核对 ${item.reconciliation.needsEdit} 行 · 冲突或错误 ${item.totals.conflict + item.totals.invalid} 行`;
 });
 bind("ledger-filter", renderLedger);

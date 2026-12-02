@@ -81,6 +81,23 @@ test("transaction evidence identifiers cannot be mistaken for money or a transac
   assert.equal(route("已经用微信零钱付了 50 元，流水号 2026-12-25").fields.date, undefined);
 });
 
+test("an explicitly marked category is separate from the expense label, amount, date and other intents", () => {
+  const description = "昨晚买纸尿裤付了 86.50 元";
+  const labeled = route(description + "，分类：喂养耗材 9日 12元，再查余额");
+  assert.deepEqual(labeled.intents.map(({ action }) => action), ["draft", "balance"]);
+  assert.deepEqual(labeled.fields, { kind: "expense", description, date: "2026-12-01", amount: "86.50", categoryId: "喂养耗材 9日 12元" });
+  assert.deepEqual(route(description + "。\n分类: 喂养耗材").fields, { ...labeled.fields, description: description + "。", categoryId: "喂养耗材" });
+  const plain = route(description);
+  assert.equal(plain.fields.categoryId, undefined);
+  assert.equal(plain.fields.description, description);
+  assert.equal(route(description + "，分类：喂养耗材，分类：衣物").action, "clarify");
+  assert.equal(route(description + "，分类：" + "字".repeat(81)).action, "clarify");
+  assert.equal(route("演练里昨晚付了86元，分类：喂养耗材").action, "clarify");
+  assert.equal(reply("分类：清洁用品。", "categoryId").value, "清洁用品");
+  assert.equal(reply("未分类", "categoryId").value, "");
+  assert.equal(reply("不是喂养耗材", "categoryId").value, null);
+});
+
 test("refunds and reimbursements require a completed receipt and retain the original transaction reference", () => {
   for (const text of ["补记报销260元，还没到账", "补记昨晚报销260元", "昨天申请退回300元", "昨天没有退款260元", "昨天付了30元吗？"]) {
     assert.notEqual(route(text).action, "draft", text);

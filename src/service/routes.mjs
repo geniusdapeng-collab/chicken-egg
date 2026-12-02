@@ -187,6 +187,13 @@ export function buildRoutes({ identity, store, finance, assistant, dialogue, man
     period: url.searchParams.get("period") ?? undefined,
     accountIds: dateOptions(url).accountIds,
   }));
+  route("GET", "/v1/insights/transactions", ({ actor, url }) => {
+    const params = url.searchParams;
+    return finance.listSpendingInsightTransactions(actor, {
+      ...dateOptions(url), period: params.get("period") ?? undefined, currency: params.get("currency"),
+      flow: params.get("flow") ?? undefined, categoryId: params.has("categoryId") ? params.get("categoryId") || null : undefined,
+    });
+  });
   const guardArtifacts = () => {
     check(artifacts, 503, "private_artifacts_unavailable", "当前服务未开启原件留存");
     return artifacts;
@@ -204,6 +211,29 @@ export function buildRoutes({ identity, store, finance, assistant, dialogue, man
     response.end(bytes);
   });
 
+  function statementFor(actor, id) {
+    const item = store.get("statements", actor, id);
+    check(item, 404, "statement_not_found", "找不到当前人的入账预览");
+    const { draftByRow = {}, draftBatches = {}, ...stored } = item;
+    const sourceKeys = stored.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
+    const preview = matchStatementLedger(stored, finance.getStatementSources(actor, { accountId: item.accountId, sourceKeys }));
+    const currentDrafts = finance.listDrafts(actor, { accountId: item.accountId }).drafts;
+    const byDraftId = new Map(currentDrafts.map((draft) => [draft.id, draft]));
+    const drafts = new Map();
+    for (const [rowId, draftId] of Object.entries(draftByRow)) {
+      if (byDraftId.has(draftId)) drafts.set(rowId, byDraftId.get(draftId));
+    }
+    // Drafts created before a statement kept row mappings can still be found by the same original and row reference.
+    const artifactId = item.artifactId ?? item.id;
+    for (const draft of currentDrafts) {
+      if (draft.fields.artifactId !== artifactId) continue;
+      const line = /^账单第 ([1-9]\d*) 行$/u.exec(draft.fields.reference)?.[1];
+      if (line && !drafts.has("line-" + line)) drafts.set("line-" + line, draft);
+    }
+    const rows = preview.rows.map((row) => drafts.has(row.id) ? { ...row, draftId: drafts.get(row.id).id } : row);
+    return { item, draftByRow, draftBatches, drafts, preview: { ...preview, rows } };
+  }
+
   route("POST", "/v1/intakes", async ({ actor, request, key }) => {
     const body = await readBody(request, statementEnvelopeLimit);
     const { text, type, format, accountId, artifactId } = body;
@@ -217,40 +247,57 @@ export function buildRoutes({ identity, store, finance, assistant, dialogue, man
       sourceText = bytes.toString("utf8");
     } else sourceText = statementText(body);
     const preview = statementPreview(sourceText, format);
-    const sourceKeys = preview.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
-    const matches = finance.getStatementSources(actor, { accountId, sourceKeys });
+    finance.getStatementSources(actor, { accountId, sourceKeys: [] });
     const id = store.once(actor, "statement:" + runKey, { format: preview.format, accountId, artifactId, fingerprint: preview.fingerprint }, () => {
       const row = { id: randomUUID(), createdAt: clock().toISOString(), accountId, ...(artifactId ? { artifactId } : {}), ...preview };
       store.put("statements", actor, row.id, row);
       return row.id;
     });
-    const row = store.get("statements", actor, id);
-    check(row, 404, "statement_removed", "原账单预览已清除");
-    return matchStatementLedger(row, matches);
+    check(store.get("statements", actor, id), 404, "statement_removed", "原账单预览已清除");
+    return statementFor(actor, id).preview;
   }, { status: 201 });
+  route("GET", `/v1/intakes/${resource("id")}`, ({ actor, params }) => statementFor(actor, params.id).preview);
   route("POST", `/v1/intakes/${resource("id")}/drafts`, async ({ actor, data, params, key }) => {
     const input = await data();
-    const rkey = key();
-    const item = store.get("statements", actor, params.id);
-    check(item, 404, "statement_not_found", "找不到当前人的入账预览");
+    const request = createHash("sha256").update(key()).digest("hex");
     check(Array.isArray(input.ids) && input.ids.length > 0 && input.ids.length <= 100,
       422, "choose_statement_rows", "每次请选择 1–100 行可核对记录");
     const rowIds = [...new Set(input.ids)];
-    check(!input.accountId || input.accountId === item.accountId, 422, "statement_account_changed", "修改账户后请重新预览账单");
-    const sourceKeys = item.rows.flatMap(({ sourceKey, originalSourceKey }) => [sourceKey, originalSourceKey]).filter(Boolean);
-    const preview = matchStatementLedger(item, finance.getStatementSources(actor, { accountId: item.accountId, sourceKeys }));
-    const requested = rowIds.map((rowId) => preview.rows.find(({ id: current }) => current === rowId));
-    check(requested.every((row) => row?.state === "ready"), 422, "row_not_ready", "有记录待更正、疑似重复或已排除");
-    const accountId = item.accountId;
-    return { drafts: requested.map((row) => {
-      try {
-        const fields = normalizedDraft({ accountId, kind: row.kind, amountMinor: row.amountMinor, date: row.date,
-          description: row.description, sourceKey: row.sourceKey, occurredAt: row.occurredAt, originalReceiptId: row.originalReceiptId, reference: `账单第 ${row.line} 行`, artifactId: item.artifactId ?? item.id });
-        return { line: row.line, draft: finance.createDraft(actor, { ...fields, key: rkey + ":" + row.id }) };
-      } catch (error) {
-        return { line: row.line, error: error.code ?? "draft_failed", message: error.status ? error.message : "请保留原编号后重试" };
-      }
-    }) };
+    return store.transaction(() => {
+      const { item, preview, draftByRow, draftBatches, drafts } = statementFor(actor, params.id);
+      const { accountId } = item;
+      check(!input.accountId || input.accountId === accountId, 422, "statement_account_changed", "修改账户后请重新预览账单");
+      const selection = createHash("sha256").update(JSON.stringify(rowIds.toSorted())).digest("hex");
+      const prior = draftBatches[request];
+      check(!prior || prior === selection, 409, "different_request", "同一批次编号对应的账单行已变化");
+      const byRow = new Map(preview.rows.map((row) => [row.id, row]));
+      const requested = rowIds.map((id) => byRow.get(id));
+      check(requested.every(Boolean) && (prior || requested.some(({ id, state }) => state === "ready" || drafts.has(id))),
+        422, "row_not_ready", "有记录待更正、疑似重复或已排除");
+      const results = requested.map((row) => {
+        const info = { id: row.id, line: row.line };
+        const existing = drafts.get(row.id);
+        if (existing) {
+          draftByRow[row.id] = existing.id;
+          return { ...info, draft: existing };
+        }
+        if (row.state === "matched") return { ...info, state: "matched", receiptId: row.receiptId };
+        if (row.state !== "ready") return { ...info, error: "row_not_ready", message: row.reason ?? "请刷新原账单核对此行" };
+        try {
+          const fields = normalizedDraft({ accountId, kind: row.kind, amountMinor: row.amountMinor, date: row.date,
+            description: row.description, sourceKey: row.sourceKey, occurredAt: row.occurredAt, originalReceiptId: row.originalReceiptId, categoryId: row.categoryId,
+            reference: `账单第 ${row.line} 行`, artifactId: item.artifactId ?? item.id });
+          const draft = finance.createDraft(actor, { ...fields, key: `statement-row:${item.id}:${row.id}` });
+          draftByRow[row.id] = draft.id;
+          return { ...info, draft };
+        } catch (error) {
+          return { ...info, error: error.code ?? "draft_failed", message: error.status ? error.message : "请保留原编号后重试" };
+        }
+      });
+      draftBatches[request] = selection;
+      store.put("statements", actor, item.id, { ...item, draftByRow, draftBatches });
+      return { drafts: results };
+    });
   }, { status: 201 });
   route("POST", "/v1/intakes/media", async ({ actor, request, key }) => {
     const body = await readBody(request, 14_100_000);

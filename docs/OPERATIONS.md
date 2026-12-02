@@ -32,8 +32,8 @@
 | 核实入账 | `/v1/drafts/:id/confirm` | 本地确认返回回执。启用异步 Sure 时先回原任务和 202，经账户授权、原地址、租约及逐笔详情核验才形成回执。原账交易已核和余额已校准分别显示。 |
 | 站内提醒 | `/v1/mandates`、`/v1/inbox`、`/v1/reminder-preferences` | 同一到期或回访事项合并授权。晚到的已读回执不能覆盖办结。偏好按本人、用途和上海时区生效。 |
 | 站外回执 | `/v1/notifications/:id/external` | 渠道待派发、受理、拒绝和结果未知分别回读。重复工作进程不重发，响应未知后保留原编号。 |
-| 账单和余额 | `/v1/intakes`、`/v1/accounts/:id/balance-calibrations` | 支持 CSV、TSV 和已结算 JSON；单份 25 MB、最多 2,500 行。预览及匹配不写正式账。余额依据保留测量日、时刻及已覆盖凭证。 |
-| 账单分析 | `GET /v1/insights` | 工作台的「账单分析」按期读取本人获准用于报告的已核实流水，呈现收支趋势、收支分类和最近流水，分币种显示。账户和期间筛选为只读查询。 |
+| 账单和余额 | `/v1/intakes`、`/v1/accounts/:id/balance-calibrations` | 支持 CSV、TSV 和已结算 JSON，单份 25 MB、最多 2,500 行。已结算 JSON 可带 `category_id`。预览及匹配不写正式账。所选流水按每批最多 100 行生成草稿，同一预览可以继续核对。余额依据保留测量日、时刻及已覆盖凭证。 |
+| 账单分析 | `GET /v1/insights`、`GET /v1/insights/transactions` | 读取本人获准用于报告的已核实流水，呈现收支趋势、收支分类和近期流水。选分类、收支方向或时段后，按相同权限读取当期匹配的流水，每页最多 20 笔，账本变化后可重新读取。 |
 | 原件暂存 | `/v1/artifacts`、`/v1/artifacts/:id/download-token`、`/v1/artifacts/:id/download` | 选留原件时加密保存。下载带 `X-Artifact-Token`，签发和下载两次校验权限。删除与过期保留最小状态，不清除已核实账务。 |
 | 购前查证 | `/v1/public-product-evidence/options`、`/v1/public-product-evidence/lookup` | 只接明确的型号编号、适用地区和主题。查证不受理用户账务说明、金额、账户或链接。 |
 | 报告与隐私 | `/v1/reports/:id`、`/v1/exports/:id/download`、`/v1/privacy/erasure-requests/:id` | 报告与 10 分钟导出重新核对授权，删除回执分开列出当前数据与历史备份。 |
