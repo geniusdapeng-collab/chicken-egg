@@ -68,14 +68,6 @@ function detailFilters(selection) {
   ].filter(Boolean);
 }
 
-function matches(row, selection) {
-  const direction = rowDirection(row);
-  const { category, bucket, flow } = selection;
-  return (!flow || flow === direction) &&
-    (!category || (direction === category.flow && (row.categoryId ?? null) === category.id)) &&
-    (!bucket || (row.date >= bucket.from && row.date <= bucket.to));
-}
-
 function showMore(label, expanded, callback, track) {
   const control = button(label, callback, { track });
   control.setAttribute("aria-expanded", String(expanded));
@@ -172,44 +164,76 @@ function renderCategories(group, selection, change, format) {
   return container;
 }
 
-function renderRecent(group, selection, change, format) {
+function renderRecent(group, selection, change, format, readPage, refreshScope) {
   const section = el("div", "", "insights-detail insights-recent");
   const header = el("div", "", "insights-recent-heading");
-  section.setAttribute("aria-live", "polite");
-  header.append(el("h3", "近期流水"), link("打开账本", "/finance#ledger"));
-  section.append(header);
   const filters = detailFilters(selection);
+  header.append(el("h3", filters.length ? "符合筛选的流水" : "近期流水"), link("打开账本", "/finance#ledger"));
+  section.append(header);
   if (filters.length) {
     const active = el("div", "", "insights-active-filter");
     active.append(el("p", filters.join(" · ")), button("清除明细筛选", () => change({ flow: "", category: null, bucket: null }),
       { track: "clear" }));
     section.append(active);
   }
-  const recent = group.recent ?? [];
-  const records = recent.filter((row) => matches(row, selection));
-  if (!records.length) {
-    section.append(el("p", filters.length ? "近期明细中没有符合这项筛选的流水，可打开账本查看完整记录。" :
-      "当前范围没有可查看的近期流水。", "insights-muted"));
-    return section;
-  }
-  if (recent.length < group.count || filters.length) {
-    section.append(el("p", "这里显示本期最近可返回的流水；全部记录可到「账本」查看。", "insights-muted"));
-  }
+  const status = el("p", "", "insights-muted insights-detail-status");
+  status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const list = el("ul", "", "insights-records");
-  for (const record of records) {
-    const row = el("li");
-    const flow = rowDirection(record);
-    row.dataset.flow = flow;
-    const correction = record.kind === "reversal";
-    const amount = correction ? -Math.abs(record.amountMinor) : record.amountMinor;
-    const kind = correction && record.correctionOfKind ? "冲正 · 原" + (kinds[record.correctionOfKind] ?? "账务变动") :
-      kinds[record.kind] ?? "其他账务变动";
-    row.append(el("strong", record.description || "已核实的流水"),
-      el("span", format(amount), "insights-record-amount"),
-      el("span", record.date + " · " + kind, "insights-muted"));
-    list.append(row);
+  const actions = el("div", "", "insights-detail-actions");
+  section.append(status, list, actions);
+
+  function appendRows(records) {
+    for (const record of records) {
+      const row = el("li");
+      row.dataset.flow = rowDirection(record);
+      const correction = record.kind === "reversal";
+      const amount = correction ? -Math.abs(record.amountMinor) : record.amountMinor;
+      const kind = correction && record.correctionOfKind ? "冲正 · 原" + (kinds[record.correctionOfKind] ?? "账务变动") :
+        kinds[record.kind] ?? "其他账务变动";
+      row.append(el("strong", record.description || "已核实的流水"),
+        el("span", format(amount), "insights-record-amount"),
+        el("span", record.date + " · " + kind, "insights-muted"));
+      list.append(row);
+    }
   }
-  section.append(list);
+  async function loadPage(cursor, control) {
+    const restoreFocus = control === document.activeElement;
+    if (control) control.disabled = true;
+    status.textContent = "正在读取明细…";
+    try {
+      const page = await readPage(selection, cursor);
+      if (!section.isConnected) return;
+      if (!cursor) list.replaceChildren();
+      appendRows(page.transactions);
+      status.textContent = page.count ? `已显示 ${list.childElementCount} / ${page.count} 笔` : "当前账期没有符合这项筛选的流水。";
+      actions.replaceChildren();
+      if (page.nextCursor) {
+        const more = button("加载更多流水", () => void loadPage(page.nextCursor, more));
+        actions.append(more);
+      }
+    } catch (error) {
+      if (!section.isConnected) return;
+      if ([403, 404, 409].includes(error.status)) {
+        refreshScope(error.status !== 409);
+        return;
+      }
+      status.textContent = "暂时无法读取符合筛选的流水。";
+      const retry = button("重新读取明细", () => void loadPage(cursor, retry));
+      actions.replaceChildren(retry);
+    } finally {
+      if (control) control.disabled = false;
+      if (restoreFocus && section.isConnected && !section.contains(document.activeElement)) {
+        (actions.querySelector("button") ?? status).focus({ preventScroll: true });
+      }
+    }
+  }
+  if (filters.length) void loadPage();
+  else {
+    appendRows(group.recent ?? []);
+    if (!list.childElementCount) status.textContent = "当前范围没有可查看的近期流水。";
+    else if (list.childElementCount < group.count) status.textContent = "这里显示最近的流水，可点上方分类或时段筛选，或打开账本查看完整记录。";
+  }
   return section;
 }
 
@@ -261,6 +285,18 @@ export async function renderSpendingInsights(host, { api }) {
   function renderGroup(group) {
     const section = el("div", "", "insights-currency");
     const format = moneyFormatter(group.currency);
+    function readPage(selection, cursor) {
+      const query = new URLSearchParams({ period, currency: group.currency });
+      if (accountId) query.set("accountId", accountId);
+      if (selection.flow) query.set("flow", selection.flow);
+      if (selection.category) query.set("categoryId", selection.category.id ?? "");
+      if (selection.bucket) {
+        query.set("from", selection.bucket.from);
+        query.set("to", selection.bucket.to);
+      }
+      if (cursor) query.set("cursor", cursor);
+      return api("/v1/insights/transactions?" + query);
+    }
     function redraw(change = {}, focusKey = "") {
       const updated = { ...selections.get(group.currency), ...change };
       selections.set(group.currency, updated);
@@ -269,7 +305,10 @@ export async function renderSpendingInsights(host, { api }) {
       section.replaceChildren(title, renderSummary(group, updated, changeGroup, format));
       const split = el("div", "", "insights-breakdowns");
       split.append(renderCategories(group, updated, changeGroup, format), renderTrend(group, updated, changeGroup, format));
-      section.append(split, renderRecent(group, updated, changeGroup, format));
+      section.append(split, renderRecent(group, updated, changeGroup, format, readPage, (resetAccount) => {
+        if (resetAccount) accountId = "";
+        void load();
+      }));
       if (focusKey) {
         const hit = [...section.querySelectorAll("[data-insights-action]")].find(({ dataset }) => dataset.insightsAction === focusKey);
         (hit ?? title).focus({ preventScroll: true });

@@ -83,10 +83,12 @@ function bookedRows(value) {
       const occurredAt = postedTime(record.posted_at, date);
       const kind = bookedKind(record);
       const description = requiredText(record.description, "说明");
+      const categoryId = record.category_id == null || record.category_id === "" ? undefined : requiredText(record.category_id, "分类", 80);
       const amountMinor = minorAmount(record.amount_minor, "原账金额");
       const sourceKey = receiptNumber(record.receipt_id, "已结流水原机构编号");
       const originalSourceKey = receiptNumber(record.original_receipt_id, "原付款机构编号");
       const row = { id, line, date, occurredAt, kind, description, amountMinor, sourceKey, originalSourceKey,
+        ...(categoryId && { categoryId }),
         evidence: { type: "statement", path: `transactions[${i}]`, state: record.status, currency } };
       if (record.status !== "settled") return { ...row, state: "needs-edit", reason: "机构记录尚未结算，核实实际到账后手工录入" };
       if (!sourceKey) return { ...row, state: "needs-edit", reason: "缺少机构流水编号，需要先核对是否已记账，再手工录入" };

@@ -109,6 +109,7 @@ function draftFields(fields) {
   return {
     accountId: fields.accountId, date: fields.date, description: fields.description, amountMinor: dialogueMinor(fields.amount),
     kind: isYield ? "yield" : fields.kind, ...(isYield ? { yieldComponent: fields.kind } : {}),
+    ...(Object.hasOwn(fields, "categoryId") && { categoryId: fields.categoryId || null }),
     sourceKey: fields.sourceKey, reference: fields.reference, planId: fields.planId,
     originalReceiptId: fields.originalReceiptId, targetAccountId: fields.targetAccountId,
   };
@@ -127,6 +128,7 @@ export function readDraft({ finance, actor, workspace, id }) {
   const { fields } = result;
   const ids = [fields.accountId, fields.targetAccountId].filter(Boolean);
   const rows = [moneyRow("金额", fields.amountMinor), row("日期", fields.date), row("账户", accountNames(ids, workspace))];
+  if (fields.categoryId) rows.push(row("分类", fields.categoryId));
   if (fields.sourceKey) rows.push(row("凭证来源", fields.sourceKey));
   if (result.receiptId) {
     const receipt = finance.getTransaction(actor, { receiptId: result.receiptId });
@@ -141,7 +143,8 @@ export function readDraft({ finance, actor, workspace, id }) {
     card: card("confirmation", "请核对后确认入账", fields.description, rows, {
       confirm: { draftId: id, version: result.version, digest: result.confirmDigest },
       options: [{ value: "edit:amount", label: "改金额" }, { value: "edit:date", label: "改日期" },
-        { value: "edit:accountId", label: "换账户" }],
+        { value: "edit:accountId", label: "换账户" },
+        ...(fields.kind === "expense" || fields.categoryId ? [{ value: "edit:categoryId", label: "改分类" }] : [])],
     }) };
 }
 

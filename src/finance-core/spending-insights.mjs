@@ -1,10 +1,12 @@
-import { add, advance, amount, businessDate, fail } from "./common.mjs";
+import { add, advance, amount, businessDate, digest, fail, text } from "./common.mjs";
 import { latestCalibration } from "./balances.mjs";
 import { receiptView, scopedAccounts } from "./ledger.mjs";
 import { currencyCode } from "./portfolio.mjs";
 
 const purpose = "report";
 const recentLimit = 8;
+const detailPageSize = 20;
+const flowBuckets = new Map([["income", "incomeMinor"], ["expense", "expenseMinor"], ["refund", "refundMinor"]]);
 const buckets = new Map([
   ["income", "incomeMinor"], ["yield", "incomeMinor"], ["interest", "incomeMinor"], ["dividend", "incomeMinor"],
   ["expense", "expenseMinor"], ["fee", "expenseMinor"], ["refund", "refundMinor"],
@@ -75,18 +77,32 @@ function rankedCategories(categories, metric) {
 function updateRecent(group, { record, effect }) {
   const recent = group.recent;
   recent.push({ record, effect });
-  recent.sort((left, right) => right.record.date.localeCompare(left.record.date) ||
-    right.record.recordedAt.localeCompare(left.record.recordedAt) || left.record.id.localeCompare(right.record.id));
+  recent.sort(compareRecent);
   if (recent.length > recentLimit) recent.pop();
+}
+
+function compareRecent(left, right) {
+  return right.record.date.localeCompare(left.record.date) || right.record.recordedAt.localeCompare(left.record.recordedAt) ||
+    left.record.id.localeCompare(right.record.id);
+}
+
+function reportLedger(state, actor, scopeInput, now) {
+  const accounts = scopedAccounts(state, actor, scopeInput, now, "transactions", purpose).filter(({ analysisOnly }) => !analysisOnly);
+  const accountById = new Map(accounts.map((record) => [record.id, record]));
+  const visible = new Set(accountById.keys());
+  const records = new Map(state.transactions.filter(({ accountId }) => visible.has(accountId)).map((record) => [record.id, record]));
+  const view = ({ record, effect }) => {
+    const { id, date, description, kind, amountMinor, accountId } = receiptView(state, actor, record, now, visible, purpose);
+    return { id, date, description, kind, amountMinor, accountId, categoryId: effect.categoryId,
+      ...(effect.correctionOfKind && { correctionOfKind: effect.correctionOfKind }) };
+  };
+  return { accounts, accountById, records, view };
 }
 
 export function spendingInsights(state, actor, { period = "month", ...scopeInput }, now, businessDay) {
   const range = periodRange(period, businessDate(businessDay));
-  const accounts = scopedAccounts(state, actor, scopeInput, now, "transactions", purpose).filter(({ analysisOnly }) => !analysisOnly);
-  const accountById = new Map(accounts.map((record) => [record.id, record]));
-  const visible = new Set(accountById.keys());
-  // The snapshot already holds all confirmed receipts. One authorized pass avoids sorting or reloading it per ledger page.
-  const records = new Map(state.transactions.filter(({ accountId }) => visible.has(accountId)).map((record) => [record.id, record]));
+  // One authorized pass over the snapshot includes confirmed receipts beyond the ordinary ledger page.
+  const { accounts, accountById, records, view } = reportLedger(state, actor, scopeInput, now);
   const groups = new Map();
   for (const record of records.values()) {
     if (record.date < range.from || record.date > range.to) continue;
@@ -104,11 +120,6 @@ export function spendingInsights(state, actor, { period = "month", ...scopeInput
     if (bucket === "incomeMinor") addCategory(group.incomeCategories, bucket, categoryId, value);
     updateRecent(group, { record, effect });
   }
-  function publicRecent({ record, effect }) {
-    const { id, date, description, kind, amountMinor, accountId } = receiptView(state, actor, record, now, visible, purpose);
-    return { id, date, description, kind, amountMinor, accountId, categoryId: effect.categoryId,
-      ...(effect.correctionOfKind && { correctionOfKind: effect.correctionOfKind }) };
-  }
   return {
     period, ...range, asOf: now, dataVersion: state.version,
     availableAccounts: scopedAccounts(state, actor, {}, now, "transactions", purpose)
@@ -124,7 +135,41 @@ export function spendingInsights(state, actor, { period = "month", ...scopeInput
         netMinor: add(group.incomeMinor, group.refundMinor, -group.expenseMinor),
         categories: rankedCategories(expenseCategories, "expenseMinor"),
         incomeCategories: rankedCategories(incomeCategories, "incomeMinor"),
-        recent: recent.map(publicRecent),
+        recent: recent.map(view),
       })),
   };
+}
+
+export function spendingInsightTransactions(state, actor, input, now, businessDay) {
+  const { period = "month", flow, cursor, currency: rawCurrency } = input;
+  const categoryId = input.categoryId == null ? input.categoryId : text(input.categoryId, "分类", 80);
+  const range = periodRange(period, businessDate(businessDay));
+  const from = input.from == null ? range.from : businessDate(input.from);
+  const to = input.to == null ? range.to : businessDate(input.to);
+  if (from < range.from || to > range.to || from > to) fail("invalid_insight_detail_range", "请选择分析账期内的时间段");
+  const currency = currencyCode(rawCurrency);
+  const bucket = flowBuckets.get(flow);
+  if (flow !== undefined && !bucket) fail("invalid_insight_flow", "请选择收入、支出或退款方向");
+  const { accounts, accountById, records, view } = reportLedger(state, actor, input, now);
+  const scope = digest({ version: state.version, accountIds: accounts.map(({ id }) => id).sort(), period, currency,
+    flow: flow ?? null, categoryId: categoryId === undefined ? false : categoryId, from, to });
+  let offset = 0;
+  if (cursor !== undefined) {
+    if (typeof cursor !== "string" || !/^\d{1,10}\.[a-f0-9]{64}$/u.test(cursor)) fail("invalid_cursor", "分页游标不合法");
+    const [index, prior] = cursor.split(".");
+    if (prior !== scope) fail("stale_cursor", "账本或筛选范围已变化，请重新读取明细", 409);
+    offset = Number(index);
+  }
+  const matches = [];
+  for (const record of records.values()) {
+    if (record.date < from || record.date > to) continue;
+    const effect = effectOf(record, records, accountById);
+    if (!effect || effect.currency !== currency || (bucket && effect.bucket !== bucket) ||
+        (categoryId !== undefined && effect.categoryId !== categoryId)) continue;
+    matches.push({ record, effect });
+  }
+  matches.sort(compareRecent);
+  const end = offset + detailPageSize;
+  return { transactions: matches.slice(offset, end).map(view), count: matches.length,
+    nextCursor: end < matches.length ? end + "." + scope : null };
 }

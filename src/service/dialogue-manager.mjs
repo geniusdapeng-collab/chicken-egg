@@ -21,6 +21,7 @@ const fieldLabels = {
   targetAccountId: "这笔钱实际转到哪个账户？",
   amount: "这个实际金额是多少？",
   date: "这笔实际发生在什么时候？",
+  categoryId: "请回复分类名称，例如「喂养耗材」。也可以回复「未分类」。",
   purchaseAmount: "这件要买的东西预计多少钱？",
   purchaseDate: "你打算哪天买？",
   delayedDate: "想把这笔计划改到哪天？",
@@ -304,17 +305,19 @@ export function createDialogue({ store, finance, mandates, assistant, semantic, 
       const value = answerField(input.replyTo, input.text, card, task, workspace);
       if (value == null) return [{ card: questionFor(step, card.step, card.field, workspace, card.text) }];
       step.fields[card.field] = value;
+      if (card.field === "categoryId") step.needs = step.needs.filter((field) => field !== "categoryId");
       return execute(actor, workspace, task, cursor);
     }
     if (record.auth === "draft" && ["confirmation", "receipt"].includes(card.kind)) {
       const visible = readDraft({ actor, finance, workspace, id: record.draftId });
       const option = input.replyTo?.value;
-      if (visible.result.status === "draft" && /^edit:(amount|date|accountId)$/.test(option ?? "")) {
+      if (visible.result.status === "draft" && option?.startsWith("edit:") && visible.card.options.some(({ value }) => value === option)) {
         const index = task.steps.findIndex(({ action }) => action === "draft");
         const step = task.steps[index];
         const field = option.slice(5);
         check(step && task.draft?.id === record.draftId, 409, "dialogue_card_stale", "请打开最新的草稿继续。");
         task.draft.version = visible.result.version;
+        if (field !== "categoryId") step.fields.categoryId = visible.result.fields.categoryId;
         delete step.fields[field];
         if (!step.needs.includes(field)) step.needs.unshift(field);
         step.done = false;

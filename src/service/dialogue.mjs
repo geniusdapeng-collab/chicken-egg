@@ -42,6 +42,22 @@ function normalize(text) {
     .replace(/(?<=\d)，(?=\d{3}(?!\d))/gu, ",").replace(/−/gu, "-").trim();
 }
 
+const categoryMarker = /(^|[，, \t])分类[ \t]*:[ \t]*([^，,。；;!?！？\r\n]*)/gu;
+
+function categoryValue(text) {
+  const label = text.trim().replace(/[。.!！?？]+$/u, "").trim();
+  if (!label || label.length > 80 || /[:，,；;\r\n]/u.test(label)) return null;
+  return label === "未分类" || label === "清除分类" ? "" : label;
+}
+
+function takeCategory(clause) {
+  const tags = [...clause.matchAll(categoryMarker)];
+  if (!tags.length) return { text: clause };
+  const text = clause.replace(categoryMarker, "$1").replace(/^[，,\s]+|[，,]\s*(?=[。！？!?]?$)/gu, "")
+    .replace(/[，,](?:\s*[，,])+/gu, "，").trim();
+  return { text, categoryId: tags.length === 1 ? categoryValue(tags[0][2]) : null };
+}
+
 function result(action, role, fields = {}, required = [], { incompatible, ambiguities = [], message, dispatch } = {}) {
   const needs = [...new Set([...required.filter((key) => fields[key] == null || fields[key] === ""), ...(incompatible ?? [])])];
   return { action, fields, needs, ambiguities, employee: employee[role],
@@ -318,7 +334,7 @@ function forecastPurchase(text, date) {
     ...(purchaseDescription && { purchaseDescription }) };
 }
 
-function interpretSingle(first, { date, accounts = [], goals = [], plans = [] }) {
+function interpretSingle(first, { date, accounts = [], goals = [], plans = [] }, categoryId) {
   const cashAccounts = entriesOf(accounts, accountKeys);
   const goalEntries = entriesOf(goals, goalKeys);
   const planEntries = entriesOf(plans, planKeys);
@@ -430,6 +446,7 @@ function interpretSingle(first, { date, accounts = [], goals = [], plans = [] })
   const citation = citationFields(first);
   const subject = citation.subject;
   if ((actualPayment.test(subject) || /^(?:记账|记一笔|帮我记一下|补记)/u.test(subject)) && !hypothetical.test(subject) && !readFinancial(subject) && !/(?:[?？]|了吗|没有|了没|没到)[。！!\s]*$/u.test(subject)) {
+    if (categoryId === null) return clarify("请填写一个 1 到 80 字的分类，或去掉这次的分类。例如：分类：喂养耗材。");
     const refundMention = /报销|退款|商家(?:退了|退回)|退(?:了|回).*(?:款|元|块|到账)/u.test(subject);
     const refundReceived = /(?:退款|报销|退回).{0,24}(?:已经|已|刚)?到账|(?:收到|收了|退了|退回).{0,30}(?:退款|报销|款|元|块|账户)|(?:退款|报销).{0,20}(?:打回|退回|收到了)/u.test(subject);
     const awaitingRefund = /(?:申请|要求|请求|等待|等候|预计|准备|希望).{0,12}(?:退款|退回|退货|报销)|(?:退款|报销)(?:单|申请).{0,12}(?:提交|审核|审批|待处理|受理)/u.test(subject) && !/到账|入账|已收妥/u.test(subject);
@@ -442,7 +459,7 @@ function interpretSingle(first, { date, accounts = [], goals = [], plans = [] })
     const transactionDay = findDate(subject, dateNow);
     const fields = { kind: transactionType, description: first.slice(0, 160), ...match.fields,
       ...(quantity.value && quantity.value !== "0" && { amount: quantity.value }), ...(transactionDay && { date: transactionDay }),
-      ...citation.fields };
+      ...(categoryId && { categoryId }), ...citation.fields };
     const transfer = ["transfer", "repayment", "reinvest"].includes(transactionType);
     const yieldCash = ["interest", "dividend"].includes(transactionType);
     return result("draft", "book", fields, ["accountId", "date", "amount", ...(transfer ? ["targetAccountId"] : []),
@@ -491,15 +508,24 @@ export function interpretDialogue(text, context = {}) {
   const input = normalize(text);
   if (!input || input.length > 2_000) return clarify("请发一段不超过 2000 字的话，可以说明想记、想查，还是想先试算。");
   if (sensitiveCredential.test(input)) return clarify("请通过登录提示输入密码。对话不接收密码或验证码。");
-  if (simulation.test(input)) return clarify("请确认这件事发生在现实还是演练里。只有现实中的收付可以核对到账本。");
-  const clauses = input.split(/(?<=[。；;!?！？])|\n|(?:[,，]\s*)?(?:顺便|另外|随后|然后(?:再)?|接着|并(?:且|再)?|再)\s*(?:帮我)?\s*(?=查|看|算|试算|问|报表|报告|做个|记录|补记|记一笔)|[,，]\s*(?=(?:还)?(?:帮我)?(?:查|看|试算|算算|补记|记一笔))/u)
+  const parts = input.split(/(?<=[。；;!?！？])|\n|(?:[,，]\s*)?(?:顺便|另外|随后|然后(?:再)?|接着|并(?:且|再)?|再)\s*(?:帮我)?\s*(?=查|看|算|试算|问|报表|报告|做个|记录|补记|记一笔)|[,，]\s*(?=(?:还)?(?:帮我)?(?:查|看|试算|算算|补记|记一笔))/u)
     .map((clause) => clause.replace(/^[,，\s]+|[,，;；\s]+$/gu, ""))
     .filter((clause) => /[\p{Letter}\p{Number}]/u.test(clause));
-  if (clauses.some((clause) => urgent.test(clause) && (!confirmedPayment.test(clause) || hypothetical.test(clause)))) {
+  const clauses = [];
+  for (const part of parts) {
+    const clause = takeCategory(part);
+    const previous = clauses.at(-1);
+    if (!clause.text && clause.categoryId !== undefined && previous) {
+      previous.categoryId = previous.categoryId === undefined ? clause.categoryId : null;
+    } else clauses.push(clause);
+  }
+  const subject = clauses.some(({ categoryId }) => categoryId !== undefined) ? clauses.map(({ text }) => text).join("；") : input;
+  if (simulation.test(subject)) return clarify("请确认这件事发生在现实还是演练里。只有现实中的收付可以核对到账本。");
+  if (clauses.some(({ text: clause }) => urgent.test(clause) && (!confirmedPayment.test(clause) || hypothetical.test(clause)))) {
     return result("care", "risk", {}, [], { message: "先处理必要照护。之后可以在这里核对已付款和已到账报销。", dispatch: { text: input } });
   }
-  if (otherCurrency.test(input)) return clarify("这段话含人民币以外的币种。请说明交易使用的原币和账户，再核对处理方式。");
-  const parsed = clauses.map((clause) => interpretSingle(clause, context));
+  if (otherCurrency.test(subject)) return clarify("这段话含人民币以外的币种。请说明交易使用的原币和账户，再核对处理方式。");
+  const parsed = clauses.map(({ text: clause, categoryId }) => interpretSingle(clause, context, categoryId));
   const intents = parsed.filter(({ action }) => action !== "clarify");
   if (intents.length > 3 || intents.filter(({ action }) => action === "draft").length > 1 || intents.filter(({ action }) => action === "forecast").length > 1) {
     return clarify("请先选这轮最要紧的一件事。每轮可以分别核对一笔实付和一项试算。");
@@ -518,6 +544,7 @@ export function interpretDialogueField(text, { field, date, options = [] } = {})
   const input = normalize(text);
   if (!input || input.length > 2_000 || field === "password" || sensitiveCredential.test(input)) return { value: null };
   const rejectsValue = /(?:^|[,，;；])\s*(?:不是|不选|别选|不要用|不用|不能用|改天再说|取消|先不)/u.test(input);
+  if (field === "categoryId") return { value: rejectsValue ? null : categoryValue(input.replace(/^分类[ \t]*:[ \t]*/u, "")) };
   if (Array.isArray(options) && options.length) {
     if (rejectsValue) return { value: null };
     const entries = options.flatMap((row) => typeof row?.value === "string" && row.value && normalize(row.label) ? [{ id: row.value, label: normalize(row.label) }] : []);

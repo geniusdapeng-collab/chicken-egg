@@ -164,6 +164,64 @@ test("mixed attachments stay on one turn and ambiguous evidence never silently c
   assert.equal(card(latest(compound), "confirmation"), undefined);
 });
 
+test("an explicit expense category stays on the same draft through editing, retries, confirmation and ledger analysis", async (t) => {
+  const { register } = await fixture(t);
+  const { call } = await register("分类回归");
+  const account = (await call("/v1/accounts", { status: 201,
+    body: { name: "日用现金", kind: "cash", openingMinor: 420000, asOf: "2026-12-01" } })).data;
+  const client = conversation(call);
+  const start = await client.start();
+  const sendId = randomUUID();
+  const description = "昨晚买纸尿裤付了 86.50 元";
+  const input = { text: description + "，分类：喂养耗材" };
+  const first = await client.send(start, input, { clientTurnId: sendId });
+  const turn = latest(first);
+  const preview = card(turn, "confirmation");
+  const draftId = preview.confirm.draftId;
+  const draftPath = "/v1/drafts/" + draftId;
+  assertCategory(preview, "喂养耗材");
+  assert.equal(preview.text, description);
+  assert.deepEqual((await client.send(start, input, { clientTurnId: sendId })).turns, first.turns);
+  assert.equal((await call(draftPath)).data.fields.categoryId, "喂养耗材");
+  assert.equal((await call("/v1/transactions")).data.transactions.length, 0);
+
+  async function edit(current, field, value) {
+    const draft = card(latest(current), "confirmation");
+    const asked = await client.send(current, { replyTo: { turnId: latest(current).id, cardId: draft.id, value: "edit:" + field } });
+    const question = card(latest(asked), "question");
+    assert.equal(question.field, field);
+    return client.send(asked, { text: value, replyTo: { turnId: latest(asked).id, cardId: question.id } });
+  }
+  function assertCategory(draft, value) {
+    assert.equal(row(draft, "分类"), value);
+    assert.equal(draft.confirm.draftId, draftId);
+  }
+
+  const updated = await edit(first, "amount", "87.20 元");
+  assertCategory(card(latest(updated), "confirmation"), "喂养耗材");
+  const without = await edit(updated, "categoryId", "未分类");
+  assertCategory(card(latest(without), "confirmation"), undefined);
+  assert.equal((await call(draftPath)).data.fields.categoryId, null);
+  const chosen = await edit(without, "categoryId", "分类：宝宝日用");
+  const complete = card(latest(chosen), "confirmation");
+  assertCategory(complete, "宝宝日用");
+  assert.equal(latest(chosen).taskId, turn.taskId);
+  assert.equal((await call(draftPath + "/confirm", { status: 409,
+    body: { version: preview.confirm.version, confirmDigest: preview.confirm.digest } })).data.code, "stale_version");
+  const proof = { version: complete.confirm.version, confirmDigest: complete.confirm.digest };
+  const key = randomUUID();
+  const posted = (await call(draftPath + "/confirm", { body: proof, key })).data;
+  assert.equal((await call(draftPath + "/confirm", { body: proof, key })).data.receiptId, posted.receiptId);
+  const seen = await client.send(chosen, { replyTo: { turnId: latest(chosen).id, cardId: complete.id, value: "refresh" } });
+  assert.equal(row(card(latest(seen), "receipt"), "分类"), "宝宝日用");
+  assert.equal(row(card(latest((await call(turnPath(start.id))).data), "receipt"), "分类"), "宝宝日用");
+  const { transactions } = (await call("/v1/transactions")).data;
+  assert.deepEqual(transactions.map(({ description, categoryId, amountMinor }) => ({ description, categoryId, amountMinor })),
+    [{ description, categoryId: "宝宝日用", amountMinor: 8720 }]);
+  const { groups } = (await call("/v1/insights?period=month&accountId=" + account.id)).data;
+  assert.deepEqual(groups[0].categories.map(({ id, expenseMinor }) => [id, expenseMinor]), [["宝宝日用", 8720]]);
+});
+
 test("history and pending choices remain private across household scopes and erasure", async (t) => {
   const { finance, register } = await fixture(t);
   const owner = await register("授权方");

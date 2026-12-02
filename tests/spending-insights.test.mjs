@@ -74,6 +74,10 @@ test("spending totals count confirmed economic movements and classify reversals 
   const correction = group.recent.find(({ correctionOfKind }) => correctionOfKind === "expense");
   assert.equal(correction.categoryId, "groceries");
   assert.equal(correction.amountMinor, 2000);
+  const selectedDetails = finance.listSpendingInsightTransactions(owner, {
+    currency: "CNY", flow: "expense", categoryId: "groceries", from: "2026-12-09", to: "2026-12-15",
+  });
+  assert.deepEqual(selectedDetails.transactions.map(({ kind, correctionOfKind }) => [kind, correctionOfKind]), [["reversal", "expense"]]);
   assert.ok(group.recent.every(({ kind }) => !["repayment", "transfer", "external-out", "reinvest"].includes(kind)));
   assert.deepEqual(finance.getSpendingInsights(owner, { accountIds: [wallet.id] }).groups, []);
 });
@@ -126,11 +130,15 @@ test("default and explicit account scopes require both report permission and rea
   assert.throws(() => finance.getSpendingInsights(owner, { accountId: guest.id }), byCode("not_found"));
   assert.throws(() => finance.getSpendingInsights("insight-guest", { accountId: hidden.id }), byCode("not_found"));
   assert.throws(() => finance.getSpendingInsights("insight-guest", { accountId: viewOnly.id }), byCode("forbidden"));
+  const reportFilter = { currency: "CNY", accountId: authorized.id, flow: "expense" };
+  assert.equal(finance.listSpendingInsightTransactions("insight-guest", reportFilter).count, 2);
+  assert.throws(() => finance.listSpendingInsightTransactions("insight-guest", { ...reportFilter, accountId: viewOnly.id }), byCode("forbidden"));
   assert.deepEqual(finance.getSpendingInsights(owner, { accountId: foreign.id }).accounts, []);
   assert.deepEqual(finance.getSpendingInsights("insight-guest", { accountId: authorized.id })
     .availableAccounts.map(({ id }) => id), [authorized.id, guest.id]);
   finance.revokeAccount(owner, { grantId: grant.id, version: grant.version });
   assert.throws(() => finance.getSpendingInsights("insight-guest", { accountId: authorized.id }), byCode("not_found"));
+  assert.throws(() => finance.listSpendingInsightTransactions("insight-guest", reportFilter), byCode("not_found"));
   const updated = finance.getSpendingInsights("insight-guest", { accountId: guest.id });
   assert.deepEqual(updated.availableAccounts.map(({ id }) => id), [guest.id]);
   assert.equal(updated.groups[0].expenseMinor, 0);
@@ -161,6 +169,20 @@ test("all confirmed rows contribute beyond 100 and the recent list is bounded", 
   assert.equal(group.expenseMinor, 5565);
   assert.equal(group.categories[0].count, 105);
   assert.equal(group.recent.length, 8);
+  const filters = { accountId: cash.id, currency: "CNY", flow: "expense", categoryId: "known" };
+  const ids = new Set();
+  let slice = finance.listSpendingInsightTransactions(owner, filters);
+  const sizes = [];
+  while (true) {
+    assert.equal(slice.count, 105);
+    sizes.push(slice.transactions.length);
+    for (const row of slice.transactions) ids.add(row.id);
+    if (!slice.nextCursor) break;
+    assert.throws(() => finance.listSpendingInsightTransactions(owner, { ...filters, flow: "income", cursor: slice.nextCursor }), byCode("stale_cursor"));
+    slice = finance.listSpendingInsightTransactions(owner, { ...filters, cursor: slice.nextCursor });
+  }
+  assert.deepEqual(sizes, [20, 20, 20, 20, 20, 5]);
+  assert.equal(ids.size, 105);
 });
 
 test("the HTTP GET authenticates and supports actual account selectors, invalid period and an empty valid period", async (t) => {
@@ -170,6 +192,7 @@ test("the HTTP GET authenticates and supports actual account selectors, invalid 
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = "http://127.0.0.1:" + server.address().port;
   assert.equal((await fetch(base + "/v1/insights")).status, 401);
+  assert.equal((await fetch(base + "/v1/insights/transactions?currency=CNY")).status, 401);
   const registered = await fetch(base + "/v1/auth/register", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "分析夹具", email: randomUUID() + "@example.test", password: "fixture-password-2026", adult: true }),
@@ -188,6 +211,12 @@ test("the HTTP GET authenticates and supports actual account selectors, invalid 
   const result = await selected.json();
   assert.deepEqual(result.accounts.map(({ id }) => id), [first.id, second.id]);
   assert.equal(result.groups[0].netMinor, -233);
+  const detail = await request(`/v1/insights/transactions?currency=CNY&flow=expense&categoryId=&accountId=${first.id}`);
+  assert.equal(detail.status, 200);
+  const detailBody = await detail.json();
+  assert.deepEqual(detailBody.transactions.map(({ amountMinor }) => amountMinor), [356]);
+  assert.equal(detailBody.nextCursor, null);
+  assert.equal((await request("/v1/insights/transactions?currency=CNY&from=2026-11-30")).status, 422);
   const unknown = await request("/v1/insights?accountId=missing-account");
   assert.equal(unknown.status, 404);
   assert.equal((await request("/v1/insights?period=BROKEN")).status, 422);
