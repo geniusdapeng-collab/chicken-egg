@@ -1,4 +1,7 @@
-import { amount, cards, choose, compareRuns, parseAmount, restoreRun, simulationBridge } from "/game.mjs";
+import { amount, cards, choose, compareRuns, parseAmount, restoreRun, shopReceipt, shopScene, simulationBridge } from "/game.mjs";
+import { evidenceLink, marketDecision, marketEntrance, marketReceipt } from "/shop-journey.mjs";
+import { createTransferPractice } from "/transfer-practice.mjs";
+import { createQuickMarketView } from "/market-first-ui.mjs";
 import { character, gameScene, storyMotion, storyStop } from "/visuals.mjs";
 import { cardStories, chapters } from "/story-content.mjs";
 import { lessonFor, trapFor } from "/trap-lessons.mjs";
@@ -29,7 +32,7 @@ let syncVersion = 0;
 let storageAvailable = true;
 let storageWarning = "";
 let save = newSave();
-let screen = "home";
+let screen = new URLSearchParams(window.location.search).get("mode") === "story" ? "story" : "home";
 let sceneMotion;
 let turnResult;
 let reduction = false;
@@ -38,6 +41,7 @@ let pilotAvailable = false;
 let pilotAccountConsent = false;
 let pilotBusy = false;
 let pilotEvents = Promise.resolve();
+const transferPractice = createTransferPractice();
 
 function updateMotionControl() {
   if (reduction) document.documentElement.dataset.reduceMotion = "1";
@@ -238,7 +242,17 @@ function perform(make, target = screen, onError = (error) => notification(error.
     const effect = sceneMotion?.effect;
     render();
     soundForScene(effect);
-    if (next === save && previous !== next) observeLocalTransition(previous, next);
+    if (next === save && previous !== next) {
+      observeLocalTransition(previous, next);
+      const old = selectedRun(previous);
+      const current = selectedRun(next);
+      const cohort = transferPractice.cohort();
+      if (target === "play" && current && old?.group.id === current.group.id &&
+          old.active.id === current.active.id && old.run.status === "playing" && current.run.status === "settled" &&
+          cohort && (cohort === "baseline") === (current.run.packVersion === 1)) {
+        transferPractice.recordCompletion(current.run.cardId);
+      }
+    }
   } catch (error) {
     onError(error);
   }
@@ -275,8 +289,22 @@ function openStoryRun(current) {
 }
 
 function startStoryCard(cardId, wish = wishes[0]) {
-  const setup = ["Y01", "F01"].includes(cardId) ? { wish: wish.wish, goalMinor: wish.goalMinor } : {};
-  perform(() => addRun(save, cardId, setup), "play");
+  const trial = cardId === "Y03" || cardId === "Y04";
+  const market = isShopChallenge(cardId);
+  const cohort = transferPractice.cohort();
+  const resume = market && findStoryRun((run) => run.cardId === cardId && run.status === "playing" &&
+    (!trial || !cohort || (cohort === "baseline") === (run.packVersion === 1)));
+  if (resume) {
+    transferPractice.recordStart(cardId);
+    return openStoryRun(resume);
+  }
+  const remembered = market && !cohort && findStoryRun((run) => ["Y01", "F01"].includes(run.cardId) && run.input.wish);
+  const goal = ["Y01", "F01"].includes(cardId) ? wish : remembered?.run?.input;
+  const setup = goal ? { wish: goal.wish, goalMinor: goal.goalMinor } : {};
+  const packVersion = trial && cohort === "baseline" ? 1 : undefined;
+  const previous = save;
+  perform(() => addRun(save, cardId, setup, packVersion), "play");
+  if (save !== previous && selectedRun(save)?.run.cardId === cardId) transferPractice.recordStart(cardId);
 }
 
 function visitChapter(key) {
@@ -295,7 +323,7 @@ function visitChapter(key) {
 
 function libraryList(panel) {
   const groups = [
-    ["商店挑战", ["Y03", "Y04"]],
+    ["商店挑战", ["Y03", "Y04", "F05"]],
     ["年轻路线", ["Y01", "Y02"]],
     ["带娃路线", ["F01", "F02", "F04"]],
     ["两条路线都能练", ["F03", "L01", "L02", "L03"]],
@@ -473,7 +501,7 @@ async function accountSync(control) {
     if (save !== previous) throw new Error("同步时本机进度有更新，请再点一次同步。");
     if (remote.save) {
       commit(data);
-      screen = "home";
+      screen = "story";
       render();
       notification("已先读到该账户上次带回的演练。继续同步可将此设备的分支也保存到账户。");
       return;
@@ -587,25 +615,57 @@ function earnEvidence(kind, branchId) {
 }
 
 function openStoryArchive() {
-  show("home");
+  show("story");
   const archive = main.querySelector("#game-archive");
   archive.open = true;
   archive.querySelector("summary")?.focus();
 }
 
 function openShopChallenges() {
-  openStoryArchive();
-  const title = main.querySelector("#shop-challenges");
-  title.focus();
+  show("story");
+  const title = main.querySelector("#market-title");
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+  title.scrollIntoView({ block: "start" });
 }
 
-function renderHome() {
-  const panel = element("section", "", "panel");
-  const top = element("div", "", "hero");
+function renderTransfer() {
+  const panel = transferPractice.render({ onBack: openShopChallenges });
+  const title = panel.querySelector("h1");
+  title.tabIndex = -1;
+  attach(panel, title);
+}
+
+function renderQuickMarket() {
+  const { panel, title } = createQuickMarketView({ onCue: (cue) => { if (soundEnabled) void playSound(cue); } });
+  attach(panel, title);
+}
+
+function renderStoryHome() {
+  const panel = element("section", "", "panel pastoral-home");
+  const top = element("div", "", "pastoral-hero");
+  const art = element("img");
+  art.src = "/art/pastoral-hero.webp";
+  art.alt = "";
+  art.width = 1470;
+  art.height = 980;
+  art.fetchPriority = "high";
+  const copy = element("div", "", "pastoral-hero-copy");
   const detail = heading("帮小鸡攒一笔愿望钱");
-  top.append(detail, element("p", "用游戏里的钱过一个月。路上会遇到优惠和催单，想按手感试就试，选完还能回去重来。"),
-    gameScene("welcome", { effect: "parade" }), launchStory());
-  panel.append(top);
+  const actions = element("div", "", "pastoral-hero-actions");
+  actions.append(link("回赶集", "/", "quiet-link"));
+  actions.append(button("去田埂小集", openShopChallenges, "primary"), button("选个愿望开始", () => {
+    const first = panel.querySelector(".story-main-start button");
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: "center" });
+  }));
+  copy.append(detail, element("p", "带着游戏钱过一段日子。每次遇到心动的东西，都可以打开账单，选一次，再回头试试另一条路。"), actions);
+  top.append(art, copy);
+  panel.append(top, marketEntrance(startStoryCard, () => show("transfer"), [
+    ["Y03", "¥0 试用", "今晚剪一条视频", "查下一次扣款和取消位置"],
+    ["Y04", "¥99 / 期", "刚试听完的耳机", "比较今天付多少和总共付多少"],
+    ["F05", "满 ¥129 包邮", "妈妈群里的拼单", "看运费、门槛和家里真正需要的量"],
+  ]), launchStory());
   if (storageWarning) panel.append(element("p", storageWarning, "warning"));
   const secondary = element("div", "", "game-archive-contents");
   secondary.append(chapterJourney(), selfSetup());
@@ -765,6 +825,8 @@ function compareBlock(group, active, run) {
         value.append(button("回到这一步", () => perform(() => branchRun(save, change.id), "play"), "quiet-branch"));
       }
       row.append(name, value);
+      const source = shopScene(run, change.id) ?? shopScene(base, change.id);
+      if (source) row.append(evidenceLink(source));
       changes.append(row);
     }
     if (!result.changes.length) changes.append(element("li", "两局走了同一条路，结局一样。"));
@@ -909,7 +971,11 @@ function roleNote(kind, pose, ...content) {
 
 function selectStoryChoice(run, id, control, onChoice) {
   if (onChoice) onChoice(id, control);
-  else perform(() => chooseInSave(save, run.nextChoice.id, id), "play");
+  else if (control.isConnected && !control.disabled) {
+    control.disabled = true;
+    perform(() => chooseInSave(save, run.nextChoice.id, id), "play");
+    if (control.isConnected) control.disabled = false;
+  }
 }
 
 function challengeCalendar(days, { label, preset, summary }) {
@@ -1045,7 +1111,7 @@ function choiceWishHint(run, current, id, onChoice) {
 }
 
 function isShopChallenge(cardId) {
-  return cardId === "Y03" || cardId === "Y04";
+  return cardId === "Y03" || cardId === "Y04" || cardId === "F05";
 }
 
 function showChoices(panel, tools, current, run, onChoice) {
@@ -1072,6 +1138,18 @@ function showChoices(panel, tools, current, run, onChoice) {
     if (hint) notes.push(hint);
     if (notes.length) action.append(element("small", notes.join(" · "), "choice-stakes"));
     actions.append(action);
+  }
+  const market = shopScene(run, current.id);
+  if (market) {
+    const active = selectedRun(save)?.active;
+    const prior = shopReceipt(run);
+    const previousReceipt = prior && marketReceipt(prior, shopScene(run, prior.choiceId), {
+      branchId: active?.id,
+      onRewind: onChoice ? undefined : () => perform(() => branchRun(save, prior.choiceId), "play"),
+    });
+    decision.append(marketDecision({ run, scene: market, branchId: active?.id, roles: save.preferences.roles, actions, previousReceipt }));
+    panel.append(decision);
+    return;
   }
   if (current.help && isShopChallenge(run.cardId)) {
     const terms = reveal(run.cardId === "Y03" ? "查看扣款和取消条款" : "查看分期总价和扣款日",
@@ -1164,6 +1242,7 @@ function ending(panel, tools, context) {
   const rewind = point && [rewindCaption(run), () => perform(() => branchRun(save, point.id), "play")];
   const coop = hasCoop && ["去愿望鸡舍看看", () => show("coop")];
   const comparison = compareBlock(group, active, run);
+  const upgraded = shop && Boolean(shopReceipt(run));
   const archive = shop ? ["回商店挑战", openShopChallenges] : ["回故事册", openStoryArchive];
   const viewDifference = run.cardId === "L01" && comparison && ["看看两次差在哪儿", () => {
     comparison.closest(".play-drawer").open = true;
@@ -1175,6 +1254,10 @@ function ending(panel, tools, context) {
     saved > 0 && coop || run.cardId === "L01" && save.stamps.includes("four") && archive || viewDifference || rewind || coop || archive;
   const next = element("div", "", "actions ending-options");
   next.append(button(primary[0], primary[1], "primary"));
+  if (upgraded && run.cardId !== "F05") next.append(button("换个材料再试", () => show("transfer")));
+  if (upgraded && run.cardId === "F05" && run.actions[0]) {
+    next.append(button("把核对运费带回现实", () => bridge(run, active, group, run.actions[0].eventId)));
+  }
   section.append(next);
   if (run.shortfall) {
     section.append(element("p", "这笔已到期。应付 " + amount(run.shortfall.dueMinor) + "，还缺 " +
@@ -1191,7 +1274,7 @@ function ending(panel, tools, context) {
   for (const action of [rewind, coop, archive]) if (action && action !== primary) alternate.append(button(...action));
   tools.append(alternate, element("p", cardStories[run.cardId].ending[run.status], "story-beat"),
     timeline(run, "回看本局", () => earnEvidence("replay")));
-  if (comparison) tools.append(comparison);
+  if (comparison) (upgraded ? panel : tools).append(comparison);
   if (run.actions.length && run.status === "settled") {
     const actions = element("div", "", "actions");
     tools.append(element("h2", "带一个决定回现实"),
@@ -1249,16 +1332,17 @@ function shopComparison({ group, active, run }) {
 function localEndingTitle(run) {
   if (run.shortfall) return "到期还有一笔没付";
   if (run.missing) return "等补资料";
-  const titles = { Y03: "导出这笔账结清了", Y04: "耳机订单结算了", F01: "周六的账付清了", F02: "三个傍晚安排好了", F03: "照护这笔账核对好了", F04: "盘点这个周末", L01: "两轮模拟结束了", L02: "到了车票的结局", L03: "两份月结单合上了" };
+  const titles = { Y03: "导出这笔账结清了", Y04: "耳机订单结算了", F05: "拼单的小票对清了", F01: "周六的账付清了", F02: "三个傍晚安排好了", F03: "照护这笔账核对好了", F04: "盘点这个周末", L01: "两轮模拟结束了", L02: "到了车票的结局", L03: "两份月结单合上了" };
   return titles[run.cardId] ?? (run.balanceMinor ? "这个月还有结余" : "月光结局");
 }
 
 function renderPlay() {
   const context = selectedRun(save);
-  if (!context) return show("home");
+  if (!context) return show("story");
   const { group, active, run } = context;
   const card = cardById(run.cardId);
-  const panel = element("section", "", "panel play-panel");
+  const market = isShopChallenge(run.cardId) && Boolean(shopScene(run, run.nextChoice?.id ?? shopReceipt(run)?.choiceId));
+  const panel = element("section", "", market ? "panel play-panel market-play" : "panel play-panel");
   const attempt = group.branches.findIndex((branch) => branch.id === active.id) + 1;
   panel.append(element("p", "第 " + attempt + " 局 · " + run.day, "meta"));
   if (run.input.variant) panel.append(element("p", card.variants[run.input.variant], "kicker"));
@@ -1286,15 +1370,15 @@ function renderPlay() {
     forkNote = element("p", caption, "fork-origin");
   }
   const feedback = turnFeedback();
-  const practice = turnLesson(run, (point) => perform(() => branchRun(save, point), "play"), shopComparison(context));
+  const practice = market ? null : turnLesson(run, (point) => perform(() => branchRun(save, point), "play"), shopComparison(context));
   const { view, guide } = stageMap(run, panel);
   const tools = element("div", "", "play-tools");
   chapterNotice(panel);
   if (run.nextChoice) {
     if (forkNote) panel.append(forkNote);
-    panel.append(view);
+    if (!market) panel.append(view);
     const beat = storyBeat(run);
-    if (beat) panel.append(element("p", beat, "story-beat"));
+    if (beat && !market) panel.append(element("p", beat, "story-beat"));
     showChoices(panel, tools, run.nextChoice, run);
     if (practice) panel.append(practice);
     tools.append(timeline(run, "回看已经发生的事"));
@@ -1303,6 +1387,10 @@ function renderPlay() {
       const target = run.input.goalMinor;
       const state = !target ? "fed" : inBowl >= target ? "ready" : inBowl >= Math.ceil(target / 2) ? "half" : "fed";
       panel.append(gameScene("coop", { effect: sceneMotion?.goalAdded ? "feed" : undefined, state }));
+    } else if (market) {
+      const receipt = shopReceipt(run);
+      panel.append(marketReceipt(receipt, shopScene(run, receipt.choiceId), { final: true, wish: run.input.wish, branchId: active.id,
+        onRewind: () => perform(() => branchRun(save, receipt.choiceId), "play") }));
     } else panel.append(view);
     if (practice && isShopChallenge(run.cardId)) panel.append(practice);
     ending(panel, tools, context);
@@ -1327,7 +1415,7 @@ function renderPlay() {
     if (branch.id !== active.id) changes.append(button("打开第 " + (index + 1) + " 局", () => perform(() => selectBranch(save, branch.id), "play")));
   }
   if (run.nextChoice) changes.append(button("模拟鸡舍", () => show("coop")));
-  changes.append(button("暂停，回到演练首页", () => show("home")));
+  changes.append(button("暂停，回到演练首页", () => show("story")));
   tools.append(changes);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1421,7 +1509,7 @@ function renderCoop() {
   tools.append(element("h2", "四章进度"), stampCards());
   const actions = element("div", "", "actions");
   if (needsFirstBite) actions.append(button("先试试小鸡怎么下蛋", () => visitChapter("four")));
-  actions.append(button("返回演练首页", () => show("home")));
+  actions.append(button("返回演练首页", () => show("story")));
   tools.append(actions);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1445,7 +1533,7 @@ function showCloud(value) {
   if (!navigator.onLine) {
     cloud = null;
     compareCloud = null;
-    return show("home");
+    return show("story");
   }
   cloud = value;
   screen = "cloud";
@@ -1458,7 +1546,7 @@ async function openAccountSetup(control) {
   control.disabled = true;
   try {
     const data = await jsonApi("/v1/game/snapshot-options");
-    if (screen !== "home" || !navigator.onLine) return;
+    if (screen !== "story" || !navigator.onLine) return;
     renderAccountSetup(data.accounts);
   } catch (error) {
     notification(error.message, true);
@@ -1510,7 +1598,7 @@ function renderAccountSetup(accounts) {
     });
     panel.append(form);
   }
-  panel.append(button("用演示数字，回到首页", () => show("home")));
+  panel.append(button("用演示数字，回到首页", () => show("story")));
   attach(panel, title);
 }
 
@@ -1522,7 +1610,7 @@ async function reloadCloud(id, branchId) {
   } catch (error) {
     cloud = null;
     compareCloud = null;
-    show("home");
+    show("story");
     notification(error.message, true);
   }
 }
@@ -1592,7 +1680,7 @@ function renderCloud() {
     const title = heading("暂时无法显示演练明细");
     panel.append(element("p", "平行世界 · 先核验授权", "meta"), title,
       element("p", cloud?.message ?? "请求最新的账户权限后，再显示余额与差额。"),
-      button("回到纯演示", () => show("home")));
+      button("回到纯演示", () => show("story")));
     attach(panel, title);
     return;
   }
@@ -1652,8 +1740,8 @@ function renderCloud() {
       actions.append(button("与第 " + (position + 1) + " 局比差额", () => showCloudCompare(branch.id)));
     }
   }
-  if (!run.nextChoice) panel.append(button("回到试玩首页", () => show("home"), "primary"));
-  actions.append(button("暂停已授权演练", () => show("home")));
+  if (!run.nextChoice) panel.append(button("回到试玩首页", () => show("story"), "primary"));
+  actions.append(button("暂停已授权演练", () => show("story")));
   tools.append(element("p", card.title, "kicker"), actions);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1663,7 +1751,9 @@ function render() {
   if (screen === "cloud") renderCloud();
   else if (screen === "play") renderPlay();
   else if (screen === "coop") renderCoop();
-  else renderHome();
+  else if (screen === "transfer") renderTransfer();
+  else if (screen === "story") renderStoryHome();
+  else renderQuickMarket();
   sceneMotion = undefined;
   turnResult = undefined;
 }
@@ -1740,7 +1830,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 window.addEventListener("offline", () => {
-  if (screen === "cloud" || screen === "account-setup") show("home");
+  if (screen === "cloud" || screen === "account-setup") show("story");
   notification("离线演练 · 选择继续保存在此设备");
   showPilotControls();
 });

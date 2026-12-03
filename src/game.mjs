@@ -254,6 +254,59 @@ export function compareRuns(first, second) {
   });
 }
 
+export function shopScene(run, eventId = run.nextChoice?.id ?? Object.keys(run.selections).at(-1)) {
+  const pack = scenario(run.cardId, run.packVersion);
+  if (!pack.shop || !eventId) return null;
+  const isInstallment = run.cardId === "Y04" && /^installment-\d+$/.test(eventId);
+  const isRenewal = run.cardId === "Y03" && ["renewal-notice", "first-renewal"].includes(eventId);
+  const choiceId = isInstallment ? "payment-method" : isRenewal ? "renewal" : eventId;
+  const scene = pack.shop(run.input, choiceId);
+  if (!scene) return null;
+  const evidenceIds = isInstallment ? ["installment-dates", "installment-total"]
+    : isRenewal ? ["first-renewal"]
+      : pack.evidenceForChoice?.(run.selections[choiceId]) ?? scene.evidence.map(({ id }) => id);
+  return Object.freeze({ ...scene, choiceId, evidenceIds: Object.freeze(evidenceIds) });
+}
+
+export function shopReceipt(before, afterOrChoice) {
+  const transition = typeof afterOrChoice === "object" && afterOrChoice !== null;
+  const after = transition ? afterOrChoice : before;
+  const lastChoice = Object.keys(after.selections).at(-1);
+  const choiceId = transition ? before.nextChoice?.id : afterOrChoice ?? lastChoice;
+  if (after.cardId !== before.cardId || after.packVersion !== before.packVersion) return null;
+  if (!choiceId || !Object.hasOwn(after.selections, choiceId) || !shopScene(after, choiceId)) return null;
+  // Reopen the moment after the selected action so later decisions do not change its receipt.
+  const run = choiceId === lastChoice ? after : choose(rewind(after, choiceId), choiceId, after.selections[choiceId]);
+  const index = run.timeline.findIndex(({ id }) => id === choiceId);
+  const entries = run.timeline.slice(index);
+  const choice = entries[0];
+  const decisionDay = choice.day;
+  const todayBalanceMinor = entries.findLast(({ day }) => day === decisionDay).balanceMinor;
+  const movements = [];
+  for (const { id, day, label, choiceLabel, deltaMinor } of entries) {
+    if (deltaMinor >= 0) continue;
+    const scene = shopScene(run, id);
+    if (scene?.choiceId === choiceId) {
+      movements.push(Object.freeze({ id, day, label: choiceLabel ?? label, amountMinor: -deltaMinor, evidenceIds: scene.evidenceIds }));
+    }
+  }
+  const today = Object.freeze(movements.filter(({ day }) => day === decisionDay));
+  const future = Object.freeze(movements.filter(({ day }) => day !== decisionDay));
+  const sum = (rows) => rows.reduce((total, { amountMinor }) => total + amountMinor, 0);
+  const terms = shopScene(run, choiceId);
+  const conditionalFact = scenario(run.cardId, run.packVersion).conditional?.(choiceId, choice.choiceId);
+  const conditional = Object.freeze(conditionalFact ? [Object.freeze({
+    id: conditionalFact.id, day: displayDay(run.cardId, conditionalFact.dayNumber), label: conditionalFact.detail,
+    amountMinor: conditionalFact.amountMinor,
+  })] : []);
+  return Object.freeze({
+    choiceId, selectedId: choice.choiceId, choiceLabel: choice.choiceLabel, decisionDay, todayBalanceMinor,
+    todayPaidMinor: sum(today), futurePaidMinor: sum(future), totalPaidMinor: sum(movements),
+    endingBalanceMinor: run.status === "settled" ? run.balanceMinor : null,
+    today, future, conditional, status: run.status, evidenceIds: terms.evidenceIds, termsComplete: terms.termsComplete,
+  });
+}
+
 export function simulationBridge(run, eventId, sourceKey) {
   const allowed = run.actions.find((action) => action.eventId === eventId);
   if (!allowed || run.status !== "settled" || !/^[a-z0-9/:._-]{1,120}$/i.test(sourceKey)) {

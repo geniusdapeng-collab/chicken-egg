@@ -19,13 +19,14 @@ import { createPublicProductEvidence } from "./service/public-product-evidence.m
 import { createPrivacyLifecycle } from "./service/privacy.mjs";
 import { createReminderPreferences } from "./service/reminder-preferences.mjs";
 import { buildRoutes } from "./service/routes.mjs";
+import { createShopMentor, shopMentorRoutes } from "./service/shop-mentor.mjs";
 import { Store } from "./service/store.mjs";
 import { createSure } from "./service/sure.mjs";
 import { runAccountingPolling, runExternalPolling, runMandatePolling } from "./worker.mjs";
 
 export function createProduct({ database = {}, publicOrigin, allowRegistration = false, logger = console,
   clock = () => new Date(), sureConfig = {}, accountingEnabled = false, externalNotificationConfig, assistantConfig = {}, textModelConfig = {},
-  artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
+  shopMentorConfig = {}, artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
   if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOrigin.startsWith("https://"))) {
     throw new Error("PUBLIC_ORIGIN 必须是 HTTPS origin");
   }
@@ -68,7 +69,12 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
     return { id: household.id, canManage: member.role === "owner" && !member.removedAt };
   };
   const commerce = commerceFactory({ store, clock, householdOf });
-  const apiRoutes = buildRoutes({ identity, store, finance, assistant, dialogue, mandates, decisions, harness, pilot, privacy, preferences, publicEvidence, artifacts, accounting, externalNotifications, sure, clock, commerce, logger });
+  const shopMentor = createShopMentor({ ...(!publicOrigin && shopMentorConfig), store, clock });
+  const apiRoutes = [
+    ...buildRoutes({ identity, store, finance, assistant, dialogue, mandates, decisions, harness, pilot, privacy, preferences,
+      publicEvidence, artifacts, accounting, externalNotifications, sure, clock, commerce, logger }),
+    ...shopMentorRoutes(shopMentor),
+  ];
   const server = productHttp({ identity, apiRoutes, origin: publicOrigin, logger });
   server.once("close", () => {
     store.close();
@@ -100,6 +106,9 @@ async function launch(env) {
     assistantConfig: { apiKey: env.DEEPSEEK_MEDIA_APPROVED === "1" ? env.DEEPSEEK_API_KEY : undefined },
     textModelConfig: env.CHICKEN_EGG_TEXT_APPROVED === "1" ? {
       apiKey: env.DEEPSEEK_API_KEY, limitPerDay: Number(env.CHICKEN_EGG_TEXT_ATTEMPTS_PER_HOUSEHOLD),
+    } : undefined,
+    shopMentorConfig: env.CHICKEN_EGG_SHOP_MENTOR_APPROVED === "1" ? {
+      apiKey: env.DEEPSEEK_API_KEY, limit: Number(env.CHICKEN_EGG_SHOP_MENTOR_ATTEMPTS),
     } : undefined,
     publicEvidenceConfig: env.CHICKEN_EGG_PUBLIC_FACTS_FILE ? JSON.parse(readFileSync(env.CHICKEN_EGG_PUBLIC_FACTS_FILE, "utf8")) : {},
     pilotConfig: env.CHICKEN_EGG_PILOT_ENABLED === "1" ? {

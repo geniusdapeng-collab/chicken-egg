@@ -1,4 +1,27 @@
 const cues = new Map([
+  ["buy", [
+    { offset: 0, frequency: 530, duration: .095, volume: .060 },
+    { offset: .065, frequency: 790, duration: .12, volume: .040 },
+  ]],
+  ["skip", [
+    { offset: 0, frequency: 370, duration: .09, volume: .038 },
+    { offset: .05, frequency: 312, duration: .09, volume: .024 },
+  ]],
+  ["grass-nest", [
+    { offset: 0, frequency: 440, duration: .11, volume: .045 },
+    { offset: .075, frequency: 660, duration: .16, volume: .043 },
+    { offset: .15, frequency: 880, duration: .17, volume: .029 },
+  ]],
+  ["wood-sign", [
+    { offset: 0, frequency: 305, duration: .09, volume: .052 },
+    { offset: .087, frequency: 615, duration: .16, volume: .041 },
+  ]],
+  ["visitor", [{ offset: 0, frequency: 575, duration: .13, volume: .046 }]],
+  ["atlas", [
+    { offset: 0, frequency: 523, duration: .10, volume: .042 },
+    { offset: .07, frequency: 659, duration: .10, volume: .037 },
+    { offset: .14, frequency: 784, duration: .15, volume: .034 },
+  ]],
   ["step", [
     { offset: 0, frequency: 280, duration: 0.10, volume: 0.070 },
     { offset: 0.074, frequency: 347, duration: 0.08, volume: 0.034 },

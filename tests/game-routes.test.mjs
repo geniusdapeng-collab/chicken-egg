@@ -164,3 +164,52 @@ test("product HTTP rejects a previously valid bridge once a real account grant i
   assert.equal(own.body.balances.totalAvailableMinor, 420000);
   assert.equal(own.body.plans.length, 0);
 });
+
+test("confirmed group checkout review creates only a title-only plan through product HTTP", async (t) => {
+  const { createProduct } = await import("../src/product-server.mjs");
+  const app = createProduct({ allowRegistration: true });
+  app.server.listen(0, "127.0.0.1");
+  await new Promise((resolve) => app.server.once("listening", resolve));
+  t.after(() => new Promise((resolve) => app.server.close(resolve)));
+  const origin = "http://127.0.0.1:" + app.server.address().port;
+  let cookie;
+  const send = async (path, body) => {
+    const response = await fetch(origin + path, { method: body ? "POST" : "GET", headers: {
+      ...(cookie && { Cookie: cookie }), ...(body && { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() }),
+    }, ...(body && { body: JSON.stringify(body) }) });
+    if (response.headers.has("set-cookie")) cookie = response.headers.get("set-cookie").split(";")[0];
+    return { status: response.status, body: await response.json() };
+  };
+  const register = await send("/v1/auth/register",
+    { email: "group-checkout@synthetic.example.test", name: "synthetic", password: "generated synthetic sample", adult: true });
+  assert.equal(register.status, 201);
+  assert.equal((await send("/v1/households", { householdName: "synthetic group checkout" })).status, 201);
+  assert.equal((await send("/v1/accounts", { name: "synthetic cash", kind: "cash", openingMinor: 420000 })).status, 201);
+
+  const start = await send("/v1/game/runs", { demo_id: "F05" });
+  assert.equal(start.status, 201);
+  const path = "/v1/game/runs/" + start.body.id;
+  const finish = await send(path + "/choices", { expected_version: 1, node_id: "group-order", option_id: "bundle" });
+  assert.equal(finish.status, 200);
+  assert.equal(finish.body.run.balanceMinor, 17100);
+  const reviewRequest = { branch_id: finish.body.activeBranchId, event_id: "group-order" };
+  const review = await send(path + "/bridge-intents", reviewRequest);
+  assert.equal(review.status, 200);
+  assert.equal(review.body.amountMinor, null);
+  const preview = await send("/v1/bridge-previews", review.body);
+  assert.equal(preview.status, 201);
+  assert.equal(preview.body.planned, false);
+  assert.equal(preview.body.plan.amountMinor, null);
+  const homeBeforeConfirm = (await send("/v1/home")).body;
+  assert.equal(homeBeforeConfirm.plans.length, 0);
+  assert.equal(homeBeforeConfirm.balances.totalAvailableMinor, 420000);
+  const confirm = await send("/v1/bridge-previews/" + preview.body.id + "/confirm", {
+    version: preview.body.version, confirmDigest: preview.body.confirmDigest,
+    realSnapshotVersion: preview.body.realSnapshotVersion,
+  });
+  assert.equal(confirm.status, 201);
+  assert.equal(confirm.body.plan.amountMinor, null);
+  const homeAfterConfirm = (await send("/v1/home")).body;
+  assert.equal(homeAfterConfirm.plans.length, 1);
+  assert.equal(homeAfterConfirm.balances.totalAvailableMinor, 420000);
+});
