@@ -299,7 +299,7 @@ function startStoryCard(cardId, wish = wishes[0]) {
     return openStoryRun(resume);
   }
   const remembered = market && !cohort && findStoryRun((run) => ["Y01", "F01"].includes(run.cardId) && run.input.wish);
-  const goal = ["Y01", "F01"].includes(cardId) ? wish : remembered?.run.input;
+  const goal = ["Y01", "F01"].includes(cardId) ? wish : remembered?.run?.input;
   const setup = goal ? { wish: goal.wish, goalMinor: goal.goalMinor } : {};
   const packVersion = trial && cohort === "baseline" ? 1 : undefined;
   const previous = save;
@@ -637,7 +637,7 @@ function renderTransfer() {
 }
 
 function renderQuickMarket() {
-  const { panel, title } = createQuickMarketView({ onBuy: () => { if (soundEnabled) void playSound("step"); } });
+  const { panel, title } = createQuickMarketView({ onCue: (cue) => { if (soundEnabled) void playSound(cue); } });
   attach(panel, title);
 }
 
@@ -653,6 +653,7 @@ function renderStoryHome() {
   const copy = element("div", "", "pastoral-hero-copy");
   const detail = heading("帮小鸡攒一笔愿望钱");
   const actions = element("div", "", "pastoral-hero-actions");
+  actions.append(link("回赶集", "/", "quiet-link"));
   actions.append(button("去田埂小集", openShopChallenges, "primary"), button("选个愿望开始", () => {
     const first = panel.querySelector(".story-main-start button");
     first.focus({ preventScroll: true });

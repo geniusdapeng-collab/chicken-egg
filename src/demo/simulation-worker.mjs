@@ -1,11 +1,13 @@
 // This service worker caches the public game shell, never account requests or private responses.
-const CACHE = "chicken-egg-public-simulation-v10";
+const CACHE = "chicken-egg-public-simulation-v11";
 const PATHS = new Set([
   "/", "/demo.css", "/visuals.css", "/visuals.mjs", "/story.css", "/story-content.mjs", "/sounds.mjs", "/app.mjs", "/game.mjs", "/game-save.mjs", "/scenarios.mjs",
   "/trap-lessons.mjs", "/shop-journey.mjs", "/pastoral.css", "/transfer-practice.mjs", "/transfer-study.mjs", "/transfer.css",
   "/art/welcome.webp", "/art/map.webp", "/art/coop.webp", "/art/care.webp", "/art/chick.webp", "/art/egg.webp",
   "/art/father.webp", "/art/mother.webp", "/art/weasel.webp", "/art/pastoral-hero.webp", "/art/pastoral-market.webp", "/art/pastoral-trial.webp", "/art/pastoral-group.webp",
   "/market-first.mjs", "/market-first-ui.mjs", "/market-first.css",
+  "/first-week.mjs", "/first-week-study.mjs", "/first-week-ui.mjs", "/first-week-study-ui.mjs", "/first-week.css",
+  "/art/week-yard.webp", "/art/week-straw.webp", "/art/week-sign.webp",
   "/art/market-stall-drink.webp", "/art/market-stall-stamp.webp", "/art/market-stall-basket.webp", "/art/market-stall-pot.webp", "/art/market-stall-jam.webp", "/art/market-stall-lantern.webp",
 ]);
 
