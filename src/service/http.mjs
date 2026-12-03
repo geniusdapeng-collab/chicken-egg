@@ -15,6 +15,8 @@ const defaultAssets = {
   "/pastoral.css": "./demo/pastoral.css", "/shop-journey.mjs": "./demo/shop-journey.mjs",
   "/transfer.css": "./demo/transfer.css", "/transfer-practice.mjs": "./demo/transfer-practice.mjs",
   "/transfer-study.mjs": "./transfer-study.mjs",
+  "/market-first.mjs": "./market-first.mjs", "/market-first-ui.mjs": "./demo/market-first-ui.mjs",
+  "/market-first.css": "./demo/market-first.css",
   "/game.mjs": "./game.mjs", "/scenarios.mjs": "./scenarios.mjs", "/game-save.mjs": "./game-save.mjs",
   "/simulation-worker.mjs": "./demo/simulation-worker.mjs",
   "/finance": "./workbench/index.html", "/finance.css": "./workbench/finance.css", "/finance.mjs": "./workbench/finance.mjs",

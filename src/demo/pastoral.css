@@ -44,7 +44,7 @@ body {
   box-shadow: 0 24px 52px #62452e16, 0 2px #fffef5 inset;
 }
 #game :is(h1, h2)[tabindex="-1"]:focus { outline: none; }
-#game[data-screen="home"] > .panel { padding: clamp(14px, 2.5vw, 24px); }
+#game[data-screen="story"] > .panel { padding: clamp(14px, 2.5vw, 24px); }
 .pastoral-hero {
   position: relative;
   isolation: isolate;

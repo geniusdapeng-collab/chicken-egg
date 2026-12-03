@@ -116,7 +116,10 @@ test("T24: 真实工作台、公开试玩、私有存档和退出", async (t) =>
   const app = await system();
   t.after(() => app.close());
   const request = browser(app.url);
-  assert.match((await request("/")).result, /平行世界/);
+  assert.match((await request("/")).result, /<h1>小鸡赶集<\/h1>/);
+  assert.equal((await request("/?mode=story")).status, 200);
+  assert.equal((await request("/market-first-ui.mjs")).status, 200);
+  assert.equal((await request("/art/market-stall-drink.webp", undefined, "HEAD")).status, 200);
   assert.match((await request("/finance")).result, /真实世界/);
   assert.equal((await request("/finance.mjs")).status, 200);
   assert.equal((await request("/v1/simulation-saves/main")).status, 401);

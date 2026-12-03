@@ -1,6 +1,7 @@
 import { amount, cards, choose, compareRuns, parseAmount, restoreRun, shopReceipt, shopScene, simulationBridge } from "/game.mjs";
 import { evidenceLink, marketDecision, marketEntrance, marketReceipt } from "/shop-journey.mjs";
 import { createTransferPractice } from "/transfer-practice.mjs";
+import { createQuickMarketView } from "/market-first-ui.mjs";
 import { character, gameScene, storyMotion, storyStop } from "/visuals.mjs";
 import { cardStories, chapters } from "/story-content.mjs";
 import { lessonFor, trapFor } from "/trap-lessons.mjs";
@@ -31,7 +32,7 @@ let syncVersion = 0;
 let storageAvailable = true;
 let storageWarning = "";
 let save = newSave();
-let screen = "home";
+let screen = new URLSearchParams(window.location.search).get("mode") === "story" ? "story" : "home";
 let sceneMotion;
 let turnResult;
 let reduction = false;
@@ -500,7 +501,7 @@ async function accountSync(control) {
     if (save !== previous) throw new Error("同步时本机进度有更新，请再点一次同步。");
     if (remote.save) {
       commit(data);
-      screen = "home";
+      screen = "story";
       render();
       notification("已先读到该账户上次带回的演练。继续同步可将此设备的分支也保存到账户。");
       return;
@@ -614,14 +615,14 @@ function earnEvidence(kind, branchId) {
 }
 
 function openStoryArchive() {
-  show("home");
+  show("story");
   const archive = main.querySelector("#game-archive");
   archive.open = true;
   archive.querySelector("summary")?.focus();
 }
 
 function openShopChallenges() {
-  show("home");
+  show("story");
   const title = main.querySelector("#market-title");
   title.tabIndex = -1;
   title.focus({ preventScroll: true });
@@ -635,7 +636,12 @@ function renderTransfer() {
   attach(panel, title);
 }
 
-function renderHome() {
+function renderQuickMarket() {
+  const { panel, title } = createQuickMarketView({ onBuy: () => { if (soundEnabled) void playSound("step"); } });
+  attach(panel, title);
+}
+
+function renderStoryHome() {
   const panel = element("section", "", "panel pastoral-home");
   const top = element("div", "", "pastoral-hero");
   const art = element("img");
@@ -1331,7 +1337,7 @@ function localEndingTitle(run) {
 
 function renderPlay() {
   const context = selectedRun(save);
-  if (!context) return show("home");
+  if (!context) return show("story");
   const { group, active, run } = context;
   const card = cardById(run.cardId);
   const market = isShopChallenge(run.cardId) && Boolean(shopScene(run, run.nextChoice?.id ?? shopReceipt(run)?.choiceId));
@@ -1408,7 +1414,7 @@ function renderPlay() {
     if (branch.id !== active.id) changes.append(button("打开第 " + (index + 1) + " 局", () => perform(() => selectBranch(save, branch.id), "play")));
   }
   if (run.nextChoice) changes.append(button("模拟鸡舍", () => show("coop")));
-  changes.append(button("暂停，回到演练首页", () => show("home")));
+  changes.append(button("暂停，回到演练首页", () => show("story")));
   tools.append(changes);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1502,7 +1508,7 @@ function renderCoop() {
   tools.append(element("h2", "四章进度"), stampCards());
   const actions = element("div", "", "actions");
   if (needsFirstBite) actions.append(button("先试试小鸡怎么下蛋", () => visitChapter("four")));
-  actions.append(button("返回演练首页", () => show("home")));
+  actions.append(button("返回演练首页", () => show("story")));
   tools.append(actions);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1526,7 +1532,7 @@ function showCloud(value) {
   if (!navigator.onLine) {
     cloud = null;
     compareCloud = null;
-    return show("home");
+    return show("story");
   }
   cloud = value;
   screen = "cloud";
@@ -1539,7 +1545,7 @@ async function openAccountSetup(control) {
   control.disabled = true;
   try {
     const data = await jsonApi("/v1/game/snapshot-options");
-    if (screen !== "home" || !navigator.onLine) return;
+    if (screen !== "story" || !navigator.onLine) return;
     renderAccountSetup(data.accounts);
   } catch (error) {
     notification(error.message, true);
@@ -1591,7 +1597,7 @@ function renderAccountSetup(accounts) {
     });
     panel.append(form);
   }
-  panel.append(button("用演示数字，回到首页", () => show("home")));
+  panel.append(button("用演示数字，回到首页", () => show("story")));
   attach(panel, title);
 }
 
@@ -1603,7 +1609,7 @@ async function reloadCloud(id, branchId) {
   } catch (error) {
     cloud = null;
     compareCloud = null;
-    show("home");
+    show("story");
     notification(error.message, true);
   }
 }
@@ -1673,7 +1679,7 @@ function renderCloud() {
     const title = heading("暂时无法显示演练明细");
     panel.append(element("p", "平行世界 · 先核验授权", "meta"), title,
       element("p", cloud?.message ?? "请求最新的账户权限后，再显示余额与差额。"),
-      button("回到纯演示", () => show("home")));
+      button("回到纯演示", () => show("story")));
     attach(panel, title);
     return;
   }
@@ -1733,8 +1739,8 @@ function renderCloud() {
       actions.append(button("与第 " + (position + 1) + " 局比差额", () => showCloudCompare(branch.id)));
     }
   }
-  if (!run.nextChoice) panel.append(button("回到试玩首页", () => show("home"), "primary"));
-  actions.append(button("暂停已授权演练", () => show("home")));
+  if (!run.nextChoice) panel.append(button("回到试玩首页", () => show("story"), "primary"));
+  actions.append(button("暂停已授权演练", () => show("story")));
   tools.append(element("p", card.title, "kicker"), actions);
   panel.append(playDrawer(tools));
   attach(panel, title);
@@ -1745,7 +1751,8 @@ function render() {
   else if (screen === "play") renderPlay();
   else if (screen === "coop") renderCoop();
   else if (screen === "transfer") renderTransfer();
-  else renderHome();
+  else if (screen === "story") renderStoryHome();
+  else renderQuickMarket();
   sceneMotion = undefined;
   turnResult = undefined;
 }
@@ -1822,7 +1829,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 window.addEventListener("offline", () => {
-  if (screen === "cloud" || screen === "account-setup") show("home");
+  if (screen === "cloud" || screen === "account-setup") show("story");
   notification("离线演练 · 选择继续保存在此设备");
   showPilotControls();
 });
