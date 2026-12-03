@@ -4,7 +4,8 @@
 
 | 场景与素材 | 动作及触发 | 降动效状态 |
 | --- | --- | --- |
-| `welcome.webp` | 进入欢迎页，镜头轻移，光点渐隐。 | 完整静态图，试玩按钮可直接操作。 |
+| [田园首页](../src/demo/art/pastoral-hero.webp) | 首页插图渐显，图层为不同宽度单独裁切。 | 同一画面静态显示，试玩按钮可直接操作。 |
+| [集市与耳机](../src/demo/art/pastoral-market.webp)、[试用](../src/demo/art/pastoral-trial.webp)、[拼单](../src/demo/art/pastoral-group.webp) | 进入商品页、标记条款、打开纸质小票、重选时给出各自的状态反馈。 | 保留构图、条款选中态、扣款日历和小票内容。 |
 | `map.webp`、`chick.webp` | 新开、提交选择、结算或重生后，小鸡沿路径移向当前节点，笔记和金额即时更新。 | 小鸡直接处于当前节点，按钮、日期和金额照常可查。 |
 | `coop.webp`、`chick.webp` | 确认演练分配或已核实留存后，小鸡俯身或轻跳。鸡舍按核实留存展示空、已留、半程、达成。 | 保留当前状态、目标进度及金额文字。 |
 | `coop.webp`、`egg.webp`、`chick.webp` | 模拟蛋落入窝中，选择孵化后分开的蛋壳和小鸡依次出现。真实鸡舍按已核实的到账或再投入出反馈，可只读回放。 | 按实际状态展示蛋或小鸡。账务回执按原编号查询。 |
@@ -17,7 +18,18 @@
 
 ## 内置生图的实际提示词
 
-### 开场村落
+### 田埂小集新增插画
+
+四张图以 ImageGen 内置工具生成，再压缩成游戏使用的 WebP。主要构图提示如下。
+
+- 田园首页取早晨茶山、柿子树与红巾小鸡。使用干刷手绘水粉、暖色棉纸和青绿丘陵。把建筑和小鸡放在右侧，左侧保留供网页标题用的浅天空。
+- 集市和耳机取条纹棚布、木摊、耳机、包裹和小鸡。使用浅麦色、苔绿与赭色，重要物品在中部，适合宽横裁切。
+- 剪辑试用取窗台、小鸡、无标摄影机和影片接触印样。用斜入窗光强调小鸡和摄影机，保持主要道具位于可裁切范围。
+- 家庭拼单取暖橙色餐盒、包裹、柳编餐具和小鸡。水粉棚布和打包台延续集市配色，主要物品位于画面中间。
+
+四张图均以无文字、金额、界面及水印的原画交付。
+
+### 旧版开场村落
 
 Art direction for the same original cozy Chinese family budgeting game, 《小鸡下蛋》. Premium hand-painted gouache picture book meets hand-crafted game background, fine paper grain, rounded forms, luminous honey amber, warm cream, muted woodland jade, persimmon-red highlights, rich dark-olive ink shadows, adult-friendly warmth. Clearly composed silhouettes, painterly layered depth, no derivative IP. No text, no letters, no numerals, no logos, no watermarks, no UI. Use case: illustration-story. Production asset: wide game welcome illustration, 3:2 landscape with all the important artwork in the central 60% of the image height. A single iconic round golden chick with two small red-orange points on its comb, tiny dark eyes, golden cheeks, orange beak and a lightweight forest-green neckerchief runs toward a stone footpath in a tiny Chinese-inspired village of jade roofs and little persimmon trees. It holds no money. Side profile facing right, big character slightly left of center, cream clouds, soft jade terraces and a red-roof market on a distant hillside, sun on the ground, detailed wildflower shadows. Important chick within x=35–59% and y=30–70% for responsive crop. Strong illustration hierarchy and generous breathing room, gently lively, hand-painted full bleed.
 

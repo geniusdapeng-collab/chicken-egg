@@ -77,10 +77,13 @@ function y02(input, picked) {
   return events.sort((a, b) => a.day - b.day);
 }
 
+const trialDays = 7;
+const renewalMinor = yuan(39);
+const exportMinor = yuan(29);
+const renewalDay = trialDays + 1;
+const cancelLocation = "应用设置 → 订阅 → 关闭自动续费";
+
 function y03(_input, picked) {
-  const trialDays = 7;
-  const renewalMinor = yuan(39);
-  const exportMinor = yuan(29);
   const exportPrice = exportMinor / 100;
   const renewalPrice = renewalMinor / 100;
   const oneTime = { metrics: { oneTimePaidMinor: exportMinor } };
@@ -90,30 +93,33 @@ function y03(_input, picked) {
       option("buy-once", `只付 ${exportPrice} 元，导出这一支视频`, exportMinor, oneTime),
       option("skip", "都先不要"),
     ], { temptation: true,
-      help: `${trialDays} 天试用期内付 0 元。第 ${trialDays + 1} 天起按月续费，每月 ${renewalPrice} 元，可在订阅设置取消。单次导出只付 ${exportPrice} 元，无订阅。本关使用模拟余额。` }),
+      help: `${trialDays} 天试用期内付 0 元。第 ${renewalDay} 天起按月续费，每月 ${renewalPrice} 元，可在订阅设置取消。单次导出只付 ${exportPrice} 元，无订阅。本关使用模拟余额。` }),
   ];
   if (picked["trial-offer"] !== "trial") return events;
   events.push(
     money("renewal-notice", 3, "收到下期扣款提醒", 0,
-      { note: `第 ${trialDays + 1} 日将扣 ${renewalPrice} 元，可在应用的订阅设置中提前关闭续费。` }),
+      { note: `第 ${renewalDay} 日将扣 ${renewalPrice} 元，可在应用的订阅设置中提前关闭续费。` }),
     choice("renewal", trialDays, "明天就是首次续费日，你要继续用吗？", [
       option("cancel", "关掉自动续费，试用结束后停用"),
       option("keep", `保留订阅，明日付首月 ${renewalPrice} 元`),
       option("switch-once", `关掉续费，只买 ${exportPrice} 元单次导出`, exportMinor, oneTime),
-    ], { help: `不取消就会在第 ${trialDays + 1} 日扣 ${renewalPrice} 元。今天取消仍可用到试用结束。本局只演到首期。` }),
+    ], { help: `不取消就会在第 ${renewalDay} 日扣 ${renewalPrice} 元。今天取消仍可用到试用结束。本局只演到首期。` }),
   );
   if (picked.renewal === "keep") {
-    events.push(money("first-renewal", trialDays + 1, "试用结束，模拟首次月费", -renewalMinor,
+    events.push(money("first-renewal", renewalDay, "试用结束，模拟首次月费", -renewalMinor,
       { required: true, metrics: { renewalPaidMinor: renewalMinor } }));
   }
   return events;
 }
 
-function y04(_input, picked) {
-  const cashMinor = yuan(1080);
-  const paymentMinor = yuan(99);
-  const payments = 12;
-  const totalMinor = paymentMinor * payments;
+const cashMinor = yuan(1080);
+const paymentMinor = yuan(99);
+const payments = 12;
+const paymentInterval = 30;
+const totalMinor = paymentMinor * payments;
+const installmentDay = (period) => 1 + (period - 1) * paymentInterval;
+
+function y04Schedule(_input, picked) {
   const price = cashMinor / 100;
   const monthly = paymentMinor / 100;
   const total = totalMinor / 100;
@@ -125,16 +131,103 @@ function y04(_input, picked) {
         { metrics: { paidMinor: paymentMinor, payments: 1 } }),
       option("skip", "今天先不买"),
     ], { temptation: true,
-      help: `同款同配置。一次付清 ${price} 元。分期首期今日付 ${monthly} 元，其后每隔 30 天付一期；全部共 ${total} 元，比一次付清多 ${extra} 元。本关只演练这些已列费用。` }),
+      help: `同款同配置。一次付清 ${price} 元。分期首期今日付 ${monthly} 元，其后每隔 ${paymentInterval} 天付一期；全部共 ${total} 元，比一次付清多 ${extra} 元。本关只演练这些已列费用。` }),
   ];
   if (picked["payment-method"] === "installments") {
     for (let period = 2; period <= payments; period++) {
-      events.push(money(`installment-${period}`, 1 + (period - 1) * 30, `模拟第 ${period} / ${payments} 期还款`, -paymentMinor,
+      events.push(money(`installment-${period}`, installmentDay(period), `模拟第 ${period} / ${payments} 期还款`, -paymentMinor,
         { required: true, metrics: { paidMinor: paymentMinor, payments: 1 } }));
     }
   }
   return events;
 }
+
+function y04(input, picked) {
+  if (input.variant !== "missing-total") return y04Schedule(input, picked);
+  const [complete] = y04Schedule(input, {});
+  return [{
+    ...complete,
+    label: `收银台显示每期 ${paymentMinor / 100} 元，后续条款还没补齐`,
+    options: complete.options.filter(({ id }) => id !== "installments"),
+    help: `一次付清 ${cashMinor / 100} 元。分期广告写每期 ${paymentMinor / 100} 元，期数、总价和后续扣款日待核对。`,
+  }];
+}
+
+const groupItemMinor = yuan(79);
+const shippingMinor = yuan(8);
+const freeShippingMinor = yuan(129);
+const singleMinor = groupItemMinor + shippingMinor;
+const groupPlan = Object.freeze({ title: "下次结账前核对运费和凑单总价", button: "把核对运费带回现实" });
+
+function f05() {
+  return [choice("group-order", 1, "家长群在拼单，购物车提示「再买一件就包邮」", [
+    option("single", "只买原本需要的一件", singleMinor, { bridge: groupPlan }),
+    option("bundle", "加上确实用得着的替换装", freeShippingMinor, { bridge: groupPlan }),
+    option("skip", "先不下单，回家核对库存", 0, { bridge: groupPlan }),
+  ], { temptation: true,
+    help: `商品 ${groupItemMinor / 100} 元，运费 ${shippingMinor / 100} 元，单买合计 ${singleMinor / 100} 元。加替换装后满 ${freeShippingMinor / 100} 元包邮，两件合计 ${freeShippingMinor / 100} 元。` })];
+}
+
+function fact(id, label, detail, value = {}) {
+  return Object.freeze({ id, label, detail, ...value });
+}
+
+function scene(product, tag, pitch, art, evidence, seller, accountant, termsComplete = true) {
+  return Object.freeze({ product, tag, pitch, art, termsComplete, evidence: Object.freeze(evidence),
+    roles: Object.freeze([
+      Object.freeze({ id: "weasel", line: seller }),
+      Object.freeze({ id: "father", line: accountant }),
+    ]),
+  });
+}
+
+const firstRenewalFact = fact("first-renewal", "首次扣款",
+  `第 ${renewalDay} 日扣 ${renewalMinor / 100} 元，此后按月续费。只有保留自动续费才会扣首期。`,
+  { dayNumber: renewalDay, amountMinor: renewalMinor });
+const cancelFact = fact("cancel-path", "在哪里关自动续费",
+  cancelLocation + "。试用结束前可关闭，关掉后仍可用到期。");
+const singleExportFact = fact("single-export", "单次导出",
+  `只导出这一条视频，付 ${exportMinor / 100} 元，无后续订阅。`, { amountMinor: exportMinor });
+const trialScene = scene("小鸡短片剪辑工具", `${trialDays} 天试用 ¥0`,
+  "晚饭前想给小鸡剪一段短片，导出键弹出了试用邀请。", "trial",
+  [firstRenewalFact, cancelFact, singleExportFact],
+  "这个工具能直接导出你刚剪好的那一条。试用期间也能用这些功能。",
+  `今天试用付 0 元。留着自动续费，第 ${renewalDay} 日就会扣 ${renewalMinor / 100} 元。只导一次也可以付 ${exportMinor / 100} 元。`);
+const renewalScene = scene("小鸡短片剪辑工具", "试用即将到期",
+  "日历上圈出了明天，想想接下来还要不要剪片。", "trial",
+  [firstRenewalFact, cancelFact, singleExportFact],
+  "打算继续剪的话，保留订阅后还能接着用工具。",
+  `今天关掉仍然可以用到试用结束。保留订阅，明天按首期 ${renewalMinor / 100} 元模拟扣款。`);
+
+const cashFact = fact("cash-price", "一次付清", `现价 ${cashMinor / 100} 元，买的是同款同配置。`,
+  { amountMinor: cashMinor });
+const installmentTotalFact = fact("installment-total", "分期总价",
+  `${paymentMinor / 100} 元 × ${payments} 期，共 ${totalMinor / 100} 元，比一次付清多 ${(totalMinor - cashMinor) / 100} 元。`,
+  { amountMinor: totalMinor, count: payments });
+const scheduleFact = fact("installment-dates", "什么时候扣款",
+  `首期今日付 ${paymentMinor / 100} 元，其后每隔 ${paymentInterval} 天一期，最后一次是第 ${installmentDay(payments)} 日。`,
+  { amountMinor: paymentMinor, intervalDays: paymentInterval, count: payments });
+const headphonesScene = scene("试听款耳机", `每期 ¥${paymentMinor / 100}`,
+  "刚试听完喜欢的那首歌，收银台把每期价格印得特别大。", "headphones",
+  [cashFact, installmentTotalFact, scheduleFact], "同一款耳机，分期可以少占用一些今天的余额。",
+  `分期今天付 ${paymentMinor / 100} 元，走完 ${payments} 期共 ${totalMinor / 100} 元。一次付清是 ${cashMinor / 100} 元。`);
+const missingInstallmentScene = scene("试听款耳机", `每期 ¥${paymentMinor / 100}`,
+  "结算页只有宣传价，后续分期明细没有随报价一起给出。", "headphones",
+  [cashFact, fact("installment-total", "分期总价 · 待核对", `广告写每期 ${paymentMinor / 100} 元，未列期数和总价。`),
+    fact("installment-dates", "扣款日期 · 待核对", "后续扣款日和费用清单尚未提供。")],
+  "广告上有每期价格，完整分期合同还要等商家补给你。",
+  "这份资料只能核对一次付清的金额。分期总价和后续扣款日待核对。", false);
+
+const groupScene = scene("家庭餐盒拼单", `满 ¥${freeShippingMinor / 100} 包邮`,
+  "家里缺的是一只餐盒。家长群还推荐补一把替换装，结算页说能包邮。", "group-buy",
+  [fact("single-shipping", "只买餐盒的结算", `餐盒 ${groupItemMinor / 100} 元，加运费 ${shippingMinor / 100} 元，共 ${singleMinor / 100} 元。`,
+    { itemMinor: groupItemMinor, shippingMinor, amountMinor: singleMinor }),
+  fact("bundle-threshold", "包邮方案的结算", `加上 ${(freeShippingMinor - groupItemMinor) / 100} 元替换装，满 ${freeShippingMinor / 100} 元包邮，总价 ${freeShippingMinor / 100} 元。`,
+    { amountMinor: freeShippingMinor, shippingMinor: 0 }),
+  fact("household-need", "查一眼家里还缺什么", `为包邮凑单会多花 ${(freeShippingMinor - singleMinor) / 100} 元。实际用得着替换装才值得一起买。`,
+    { amountMinor: freeShippingMinor - singleMinor })],
+  "两件一起下单能包邮。你若确实需要替换装，可以一次买齐。",
+  `单买付 ${singleMinor / 100} 元，凑单付 ${freeShippingMinor / 100} 元。核对的是结算总价和家里实际用量。`);
 
 function f01(input) {
   const extraClasses = input.variant === "makeup-classes" ? 4 : 0;
@@ -281,7 +374,45 @@ const versionOne = Object.freeze({
 
 const consumerPractice = Object.freeze({
   Y03: card("Y03", "剪片工具限时 0 元试用", "消费练习", yuan(300), y03),
-  Y04: card("Y04", "看中的耳机每期 99 元", "消费练习", yuan(1600), y04),
+  Y04: card("Y04", "看中的耳机每期 99 元", "消费练习", yuan(1600), y04Schedule),
+});
+
+const shopEvidenceByChoice = Object.freeze({
+  trial: Object.freeze(["first-renewal", "cancel-path"]),
+  "buy-once": Object.freeze(["single-export"]),
+  cancel: Object.freeze(["cancel-path", "first-renewal"]),
+  keep: Object.freeze(["first-renewal"]),
+  "switch-once": Object.freeze(["single-export", "cancel-path"]),
+  cash: Object.freeze(["cash-price"]),
+  installments: Object.freeze(["installment-dates", "installment-total"]),
+  single: Object.freeze(["single-shipping"]),
+  bundle: Object.freeze(["bundle-threshold", "household-need"]),
+});
+const evidenceForChoice = (id) => Object.hasOwn(shopEvidenceByChoice, id) ? shopEvidenceByChoice[id] : null;
+
+const shopPractice = Object.freeze({
+  Y03: Object.freeze({
+    ...consumerPractice.Y03,
+    version: 2,
+    evidenceForChoice,
+    shop: (_input, choiceId) => choiceId === "trial-offer" ? trialScene : choiceId === "renewal" ? renewalScene : null,
+    conditional: (choiceId, optionId) => choiceId === "trial-offer" && optionId === "trial" ? firstRenewalFact : null,
+  }),
+  Y04: Object.freeze({
+    ...consumerPractice.Y04,
+    version: 2,
+    build: y04,
+    evidenceForChoice,
+    variants: Object.freeze({ "missing-total": "资料待核对：缺分期总价" }),
+    shop: (input, choiceId) => {
+      if (choiceId !== "payment-method") return null;
+      return input.variant === "missing-total" ? missingInstallmentScene : headphonesScene;
+    },
+  }),
+  F05: card("F05", "家长群的包邮拼单", "消费练习", yuan(300), f05, {
+    evidenceForChoice,
+    shop: (_input, choiceId) => choiceId === "group-order" ? groupScene : null,
+  }),
 });
 
 function coatReminder(event) {
@@ -298,11 +429,11 @@ const lunchCalendar = Object.freeze({
   build: (input, picks) => y01(input, picks, true).map(coatReminder),
 });
 const versions = new Map([
-  [1, Object.freeze({ ...versionOne, ...consumerPractice })],
-  [2, Object.freeze({ Y01: revisedCoat })],
+  [1, Object.freeze({ ...versionOne, ...consumerPractice, F05: shopPractice.F05 })],
+  [2, Object.freeze({ Y01: revisedCoat, Y03: shopPractice.Y03, Y04: shopPractice.Y04 })],
   [3, Object.freeze({ Y01: lunchCalendar })],
 ]);
-const latest = Object.freeze({ ...versionOne, Y01: lunchCalendar, ...consumerPractice });
+const latest = Object.freeze({ ...versionOne, Y01: lunchCalendar, ...shopPractice });
 
 export function scenario(cardId, version) {
   const catalog = version === undefined ? latest : versions.get(version);

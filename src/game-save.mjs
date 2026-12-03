@@ -108,8 +108,8 @@ export function selectedRun(save, runId = save.activeId) {
   return { group, active, run: restoreRun(active.run) };
 }
 
-export function addRun(save, cardId, input = {}) {
-  const root = { id: id(), parentId: null, startAt: null, run: packRun(startRun(cardId, input)) };
+export function addRun(save, cardId, input = {}, packVersion) {
+  const root = { id: id(), parentId: null, startAt: null, run: packRun(startRun(cardId, input, packVersion)) };
   const trial = { id: id(), active: root.id, branches: [root] };
   return update(save, { activeId: trial.id, runs: [...save.runs, trial] });
 }
@@ -136,7 +136,7 @@ export function chooseInSave(save, choiceId, optionId) {
     branches: trial.branches.map((branch) => branch.id === active.id ? { ...branch, run: packRun(next) } : branch),
   }));
   // Existing family choices all count equally once the user sees and answers a settled decision.
-  if (["F01", "F02", "F04"].includes(next.cardId) && ["settled", "shortfall"].includes(next.status)) {
+  if (["F01", "F02", "F04", "F05"].includes(next.cardId) && ["settled", "shortfall"].includes(next.status)) {
     result = stamp(result, "family");
   }
   if (next.cardId === "Y01" && choiceId === "coat" && optionId === "reserve" && next.status === "settled") {
