@@ -66,3 +66,13 @@ Art direction for the same original cozy Chinese family budgeting game, 《小�
 ### 收益蛋透明素材
 
 Use case: stylized-concept. Production asset: a single transparent full-body egg game sprite for 《小鸡下蛋》, matching a premium cozy Chinese financial game in hand-painted textured gouache, honey amber and muted jade storybook world. Only one vertical oval warm-cream chicken egg with a subtly triangular natural silhouette, tinged gold along the lower edge, sparse soft nut-brown speckles, upper left warm reflected daylight. Simple and recognizable from tiny 37 pixels wide, natural shading, gorgeous subtle brush texture like paint on paper. Isolated clean edge on truly transparent background, blank background alpha, no nest, no cracks, no text, no objects, no ground, no outer shadow, no frame, centered with narrow transparent padding.
+
+### 15 万开局的三张主场景
+
+使用内置 ImageGen 按三个独立提示词生成。共同提示为横版 3:2、手绘不透明水粉、浅奶油色、苔绿与暖木色，主体落在中央以适配手机横向裁切，画面无文字、商标、水印或界面。
+
+- [主厨双人晚餐](../src/demo/art/ritual-dinner.webp)采用乡间餐厅的双人餐桌、两套陶瓷餐盘及一盏暖灯，重点表现被认真招待的一晚。
+- [精品私教会馆](../src/demo/art/ritual-training.webp)采用山间晨光、木地板、长凳、哑铃和垫子，重点表现可重复进入的日常训练环境。
+- [亲子成长中心](../src/demo/art/ritual-family.webp)采用软边积木、低书架、编织地毯和一对专心搭积木的家长与幼儿，重点表现共同注意的时刻。
+
+首问前遮罩和小鸡跳入均为短动效。模拟账本返回初始到账回执后才播落币和纸钞，静音及减少动效时保留宣言和账本。三张插画与其他公共游戏外壳一起进入离线缓存。

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { businessDate, check, ServiceError } from "./error.mjs";
+import { clearRitualHistory } from "./ritual-game-routes.mjs";
 
 const identifier = /^[A-Za-z0-9_-]{1,120}$/;
 const ttlMinutes = 10;
@@ -181,6 +182,7 @@ export function createPrivacyLifecycle({ store, finance, artifacts, clock = () =
       statementPreviews: store.list("statements", actor).filter((row) => !row.accountId || statementScope.has(row.accountId))
         .map((row) => fields(row, ["id", "createdAt", "accountId", "format", "rows", "totals"])),
       simulationSaves: store.list("simulation-saves", actor), gameRuns,
+      ritualGame: store.get("ritual-state", "account:" + actor, "active") ?? null,
       mandates: store.list("mandates", actor).filter((row) => accountScope(row.accountIds))
         .map((row) => fields(row, ["id", "version", "status", "purposes", "accountIds", "schedule", "quietStart", "quietEnd", "expiresOn"])),
     };
@@ -230,6 +232,10 @@ export function createPrivacyLifecycle({ store, finance, artifacts, clock = () =
         }
         const completed = scope === "artifacts" ? [{ namespace: "private-artifacts", removed: artifacts.eraseAll(who).length }] :
           rule.records.map((namespace) => ({ namespace, removed: store.clear(namespace, who) }));
+        if (["simulation", "conversations", "memories"].includes(scope)) {
+          const game = clearRitualHistory(store, "account:" + who, { memoriesOnly: scope === "memories" });
+          if (game) completed.push({ namespace: "ritual-history", removed: 1 });
+        }
         if (scope === "memories") store.scrubLegacyMemoryResponses(who);
         if (scope === "conversations") {
           for (const prefix of ["conversation:", "new-conversation:", "dialogue-turn:", "dialogue-new:"]) {

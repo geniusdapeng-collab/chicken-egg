@@ -8,7 +8,9 @@ import { getToken } from "./identity.mjs";
 const mime = new Map([["html", "text/html"], ["mjs", "text/javascript"], ["css", "text/css"], ["webp", "image/webp"]]);
 const mutations = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const defaultAssets = {
-  "/": "./demo/index.html", "/demo.css": "./demo/demo.css", "/app.mjs": "./demo/app.mjs",
+  "/": "./demo/ritual.html", "/market": "./demo/index.html",
+  "/ritual.css": "./demo/ritual.css", "/ritual-ui.mjs": "./demo/ritual-ui.mjs",
+  "/ritual-game.mjs": "./ritual-game.mjs", "/ritual-catalog.mjs": "./ritual-catalog.mjs", "/demo.css": "./demo/demo.css", "/app.mjs": "./demo/app.mjs",
   "/visuals.css": "./demo/visuals.css", "/visuals.mjs": "./demo/visuals.mjs",
   "/story.css": "./demo/story.css", "/story-content.mjs": "./demo/story-content.mjs", "/sounds.mjs": "./demo/sounds.mjs",
   "/trap-lessons.mjs": "./demo/trap-lessons.mjs",
@@ -114,7 +116,9 @@ export function productHttp({ identity, apiRoutes, origin, assets = defaultAsset
         return;
       }
       check(["GET", "HEAD"].includes(request.method), 405, "method_not_allowed", "页面只支持读取");
-      const asset = Object.hasOwn(assets, url.pathname) ? assets[url.pathname] : null;
+      const mode = url.searchParams.get("mode");
+      const assetPath = url.pathname === "/" && ["story", "market"].includes(mode) ? "/market" : url.pathname;
+      const asset = Object.hasOwn(assets, assetPath) ? assets[assetPath] : null;
       check(asset, 404, "page_not_found", "页面不存在");
       const content = await readFile(new URL(asset, new URL("../", import.meta.url)));
       const format = mime.get(asset.split(".").pop()) ?? "application/octet-stream";

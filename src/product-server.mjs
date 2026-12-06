@@ -20,13 +20,15 @@ import { createPrivacyLifecycle } from "./service/privacy.mjs";
 import { createReminderPreferences } from "./service/reminder-preferences.mjs";
 import { buildRoutes } from "./service/routes.mjs";
 import { createShopMentor, shopMentorRoutes } from "./service/shop-mentor.mjs";
+import { createRitualModel } from "./service/ritual-model.mjs";
+import { ritualGameRoutes } from "./service/ritual-game-routes.mjs";
 import { Store } from "./service/store.mjs";
 import { createSure } from "./service/sure.mjs";
 import { runAccountingPolling, runExternalPolling, runMandatePolling } from "./worker.mjs";
 
 export function createProduct({ database = {}, publicOrigin, allowRegistration = false, logger = console,
   clock = () => new Date(), sureConfig = {}, accountingEnabled = false, externalNotificationConfig, assistantConfig = {}, textModelConfig = {},
-  shopMentorConfig = {}, artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
+  shopMentorConfig = {}, ritualModelConfig = {}, artifactConfig, pilotConfig, publicEvidenceConfig = {}, commerceFactory = commerceRoutes } = {}) {
   if (publicOrigin && (new URL(publicOrigin).origin !== publicOrigin || !publicOrigin.startsWith("https://"))) {
     throw new Error("PUBLIC_ORIGIN 必须是 HTTPS origin");
   }
@@ -70,10 +72,12 @@ export function createProduct({ database = {}, publicOrigin, allowRegistration =
   };
   const commerce = commerceFactory({ store, clock, householdOf });
   const shopMentor = createShopMentor({ ...(!publicOrigin && shopMentorConfig), store, clock });
+  const ritualModel = createRitualModel({ ...(!publicOrigin && ritualModelConfig), store, clock });
   const apiRoutes = [
     ...buildRoutes({ identity, store, finance, assistant, dialogue, mandates, decisions, harness, pilot, privacy, preferences,
       publicEvidence, artifacts, accounting, externalNotifications, sure, clock, commerce, logger }),
     ...shopMentorRoutes(shopMentor),
+    ...ritualGameRoutes({ store, model: ritualModel, clock, secure: !!publicOrigin }),
   ];
   const server = productHttp({ identity, apiRoutes, origin: publicOrigin, logger });
   server.once("close", () => {
@@ -109,6 +113,9 @@ async function launch(env) {
     } : undefined,
     shopMentorConfig: env.CHICKEN_EGG_SHOP_MENTOR_APPROVED === "1" ? {
       apiKey: env.DEEPSEEK_API_KEY, limit: Number(env.CHICKEN_EGG_SHOP_MENTOR_ATTEMPTS),
+    } : undefined,
+    ritualModelConfig: env.CHICKEN_EGG_RITUAL_MODEL_APPROVED === "1" ? {
+      apiKey: env.DEEPSEEK_API_KEY, maxAttempts: Number(env.CHICKEN_EGG_RITUAL_MODEL_ATTEMPTS),
     } : undefined,
     publicEvidenceConfig: env.CHICKEN_EGG_PUBLIC_FACTS_FILE ? JSON.parse(readFileSync(env.CHICKEN_EGG_PUBLIC_FACTS_FILE, "utf8")) : {},
     pilotConfig: env.CHICKEN_EGG_PILOT_ENABLED === "1" ? {
