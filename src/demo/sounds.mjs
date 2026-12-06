@@ -1,4 +1,13 @@
 const cues = new Map([
+  ["ritual-hello", [
+    { offset: 0, frequency: 480, duration: .13, volume: .05 },
+    { offset: .08, frequency: 605, duration: .14, volume: .028 },
+  ]],
+  ["ritual-grant", [
+    { offset: 0, frequency: 650, duration: .12, volume: .05 },
+    { offset: .095, frequency: 825, duration: .18, volume: .04 },
+    { offset: .21, frequency: 1060, duration: .21, volume: .024 },
+  ]],
   ["buy", [
     { offset: 0, frequency: 530, duration: .095, volume: .060 },
     { offset: .065, frequency: 790, duration: .12, volume: .040 },
